@@ -10,5 +10,5 @@
     "rootDir": ".",
     "types": ["node"]
   },
-  "include": ["server/**/*.ts", "server.ts"]
+  "include": ["api/**/*.ts", "server/**/*.ts"]
 }

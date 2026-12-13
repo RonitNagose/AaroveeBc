@@ -1,8 +1,9 @@
 {
-  "buildCommand": "npm run build:vercel",
-  "functions": {
-    "server.ts": {
-      "includeFiles": "public/index.html"
-    }
-  }
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "vite",
+  "buildCommand": "npm run build",
+  "outputDirectory": "dist",
+  "rewrites": [
+    { "source": "/admin", "destination": "/index.html" }
+  ]
 }

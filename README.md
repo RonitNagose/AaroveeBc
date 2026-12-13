@@ -13,15 +13,15 @@ The React app always loads and saves group and member data through the Express A
 
 ## Deploy on Vercel
 
-Import the GitHub repository as a Vercel project. `vercel.json` runs `npm run build:vercel`, which builds the frontend and copies its static files into `public/`; the Express app is exported for Vercel Functions. Configure these environment variables in Vercel (never upload `.env`):
+Import the GitHub repository as a Vercel project and use the Vite framework preset. `vercel.json` builds the React frontend into `dist/`; the Express API is exposed through the Vercel Function in `api/[...path].ts`. Configure these environment variables in Vercel (never upload `.env`):
 
 - `MONGODB_URI`: Atlas connection string. Keep the existing database name if you want to use current data.
 - `JWT_SECRET`: random value of at least 32 characters.
 - `GROUP_PASSWORD_ENCRYPTION_KEY`: use the same key as the existing deployment to preserve group-password access.
-- `CORS_ORIGIN`: deployed site origin.
+- `CORS_ORIGIN`: only needed if the frontend and API are on different domains; use the exact frontend origin.
 - `ADMIN_EMAIL`, `ADMIN_PASSWORD`, and `ADMIN_NAME`: only required to create the first admin. When using the existing database, retain its existing admin account.
 
-Allow the Vercel deployment to connect to Atlas, preferably using static outbound IPs where available. Vercel supplies `PORT`; the local server falls back to `API_PORT` or 3001. After deployment, check `/api/health`, `/`, and `/admin`.
+Allow the Vercel API function to connect to Atlas, preferably using static outbound IPs where available. After deployment, check `/api/health`, `/`, and `/admin`.
 
 For a traditional Node host, run `npm run build` and `NODE_ENV=production npm start`. `npm run api:check` and `npm run lint` provide standalone code checks.
 
