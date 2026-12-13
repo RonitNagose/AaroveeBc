@@ -38,11 +38,18 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
       ...options.headers,
     },
   })
+  const contentType = response.headers.get('content-type') ?? ''
   if (!response.ok) {
-    const body = await response.json().catch(() => ({})) as { error?: string }
-    throw new ApiError(body.error || 'The request could not be completed', response.status)
+    if (contentType.includes('application/json')) {
+      const body = await response.json() as { error?: string }
+      throw new ApiError(body.error || `The request failed with status ${response.status}`, response.status)
+    }
+    throw new ApiError(`The API returned HTTP ${response.status}`, response.status)
   }
   if (response.status === 204) return undefined as T
+  if (!contentType.includes('application/json')) {
+    throw new ApiError(`The API returned an unexpected response (HTTP ${response.status})`, response.status)
+  }
   return response.json() as Promise<T>
 }
 

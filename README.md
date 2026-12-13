@@ -13,7 +13,7 @@ The React app always loads and saves group and member data through the Express A
 
 ## Deploy on Vercel
 
-Import the GitHub repository as a Vercel project and use the Vite framework preset. `vercel.json` builds the React frontend into `dist/`; the Express API is exposed through the Vercel Function in `api/[...path].ts`. Configure these environment variables in Vercel (never upload `.env`):
+Import the GitHub repository as a Vercel project and use the Vite framework preset. `vercel.json` builds the React frontend into `dist/` and routes `/api/*` requests to the shared Express Vercel Function in `api/index.ts`. Configure these environment variables in Vercel (never upload `.env`):
 
 - `MONGODB_URI`: Atlas connection string. Keep the existing database name if you want to use current data.
 - `JWT_SECRET`: random value of at least 32 characters.
