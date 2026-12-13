@@ -1,7 +1,8 @@
 {
   "buildCommand": "npm run build:vercel",
-  "rewrites": [
-    { "source": "/", "destination": "/index.html" },
-    { "source": "/admin", "destination": "/index.html" }
-  ]
+  "functions": {
+    "server.ts": {
+      "includeFiles": "public/index.html"
+    }
+  }
 }
