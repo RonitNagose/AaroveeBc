@@ -1,0 +1,475 @@
+import 'dotenv/config'
+import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'node:crypto'
+import path from 'node:path'
+import bcrypt from 'bcryptjs'
+import cookieParser from 'cookie-parser'
+import cors from 'cors'
+import express, { type NextFunction, type Request, type Response } from 'express'
+import rateLimit from 'express-rate-limit'
+import helmet from 'helmet'
+import jwt from 'jsonwebtoken'
+import mongoose, { Schema, Types } from 'mongoose'
+
+const app = express()
+const port = Number(process.env.PORT || process.env.API_PORT || 3001)
+const jwtSecret = process.env.JWT_SECRET ?? ''
+const production = process.env.NODE_ENV === 'production'
+const adminCookieName = 'aarovee_admin_session'
+const memberCookieName = 'aarovee_member_session'
+const groupPasswordKey = Buffer.from(process.env.GROUP_PASSWORD_ENCRYPTION_KEY ?? '', 'base64')
+
+if (!process.env.MONGODB_URI) throw new Error('MONGODB_URI is required')
+if (!jwtSecret || jwtSecret.length < 32) throw new Error('JWT_SECRET must be at least 32 characters')
+if (groupPasswordKey.length !== 32) throw new Error('GROUP_PASSWORD_ENCRYPTION_KEY must be a base64-encoded 32-byte key')
+
+const memberSchema = new Schema({
+  name: { type: String, required: true, trim: true, maxlength: 120 },
+  phone: { type: String, trim: true, maxlength: 40, default: '' },
+  ranks: { type: [Number], default: [] },
+}, { timestamps: true })
+
+const groupSchema = new Schema({
+  adminId: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+  name: { type: String, required: true, trim: true, maxlength: 120 },
+  amount: { type: Number, required: true, min: 0 },
+  winningAmount: { type: Number, required: true, min: 0 },
+  type: { type: String, required: true, trim: true, maxlength: 80 },
+  startDate: { type: String, required: true },
+  duration: { type: Number, required: true, min: 1, max: 120 },
+  description: { type: String, trim: true, maxlength: 2000, default: '' },
+  status: { type: String, enum: ['Active', 'Upcoming', 'Completed'], default: 'Upcoming' },
+  passwordIv: { type: String, select: false },
+  passwordAuthTag: { type: String, select: false },
+  passwordCiphertext: { type: String, select: false },
+  passwordLookup: { type: String, unique: true, sparse: true, select: false },
+  passwordVersion: { type: Number, default: 1 },
+  members: { type: [memberSchema], default: [] },
+}, { timestamps: true })
+
+const userSchema = new Schema({
+  name: { type: String, required: true, trim: true, maxlength: 120 },
+  email: { type: String, required: true, unique: true, lowercase: true, trim: true },
+  passwordHash: { type: String, required: true, select: false },
+  role: { type: String, enum: ['admin', 'member'], default: 'member' },
+}, { timestamps: true })
+
+const Group = mongoose.model('BCGroup', groupSchema)
+const User = mongoose.model('User', userSchema)
+
+type AuthRequest = Request & { auth?: { userId: string; role: string } }
+function routeParam(req: Request, key: string) {
+  const value = req.params[key]
+  return Array.isArray(value) ? value[0] : value
+}
+
+app.disable('x-powered-by')
+app.use(helmet())
+app.use(cors({ origin: (process.env.CORS_ORIGIN || 'http://localhost:5173').split(',').map(origin => origin.trim()), credentials: true }))
+app.use(cookieParser())
+app.use(express.json({ limit: '100kb' }))
+
+function authenticate(req: AuthRequest, res: Response, next: NextFunction) {
+  const token = req.cookies[adminCookieName] as string | undefined
+  if (!token) return res.status(401).json({ error: 'Authentication required' })
+  try {
+    const payload = jwt.verify(token, jwtSecret)
+    if (typeof payload === 'string' || typeof payload.userId !== 'string' || typeof payload.role !== 'string') {
+      return res.status(401).json({ error: 'Invalid session token' })
+    }
+    req.auth = { userId: payload.userId, role: payload.role }
+    return next()
+  } catch {
+    return res.status(401).json({ error: 'Session expired; please sign in again' })
+  }
+}
+
+function requireAdmin(req: AuthRequest, res: Response, next: NextFunction) {
+  if (req.auth?.role !== 'admin') return res.status(403).json({ error: 'Administrator access required' })
+  return next()
+}
+
+function encryptGroupPassword(password: string) {
+  const iv = randomBytes(12)
+  const cipher = createCipheriv('aes-256-gcm', groupPasswordKey, iv)
+  const ciphertext = Buffer.concat([cipher.update(password, 'utf8'), cipher.final()])
+  return {
+    passwordIv: iv.toString('base64'),
+    passwordAuthTag: cipher.getAuthTag().toString('base64'),
+    passwordCiphertext: ciphertext.toString('base64'),
+  }
+}
+
+function decryptGroupPassword(group: InstanceType<typeof Group>) {
+  if (!group.passwordIv || !group.passwordAuthTag || !group.passwordCiphertext) return ''
+  const decipher = createDecipheriv('aes-256-gcm', groupPasswordKey, Buffer.from(group.passwordIv, 'base64'))
+  decipher.setAuthTag(Buffer.from(group.passwordAuthTag, 'base64'))
+  return Buffer.concat([
+    decipher.update(Buffer.from(group.passwordCiphertext, 'base64')),
+    decipher.final(),
+  ]).toString('utf8')
+}
+
+function groupPasswordLookup(password: string) {
+  const lookupKey = createHmac('sha256', groupPasswordKey).update('aarovee-group-password-index').digest()
+  return createHmac('sha256', lookupKey).update(password, 'utf8').digest('hex')
+}
+
+async function matchesAdminPassword(password: string, adminId?: string) {
+  const admin = await User.findOne({ ...(adminId ? { _id: adminId } : {}), role: 'admin' }).select('+passwordHash')
+  return Boolean(admin && await bcrypt.compare(password, admin.passwordHash))
+}
+
+function validGroupInput(body: Record<string, unknown>) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return false
+  const { name, amount, winningAmount, type, startDate, duration, description, groupPassword } = body
+  const parsedDate = typeof startDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(startDate)
+    ? new Date(`${startDate}T00:00:00.000Z`)
+    : null
+  return typeof name === 'string' && name.trim().length > 0 && name.length <= 120
+    && Number.isFinite(Number(amount)) && Number(amount) >= 0
+    && Number.isFinite(Number(winningAmount)) && Number(winningAmount) >= 0
+    && typeof type === 'string' && type.trim().length > 0 && type.length <= 80
+    && parsedDate !== null && !Number.isNaN(parsedDate.getTime()) && parsedDate.toISOString().slice(0, 10) === startDate
+    && Number.isInteger(Number(duration)) && Number(duration) > 0 && Number(duration) <= 120
+    && typeof groupPassword === 'string' && groupPassword.length >= 12 && groupPassword.length <= 128
+    && (description === undefined || (typeof description === 'string' && description.length <= 2000))
+}
+
+function groupDto(group: InstanceType<typeof Group>) {
+  const start = new Date(`${group.startDate}T00:00:00.000Z`)
+  const today = new Date()
+  const startMonth = Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), 1)
+  const endMonth = Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + group.duration, 1)
+  const currentMonth = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1)
+  const status = currentMonth < startMonth ? 'Upcoming' : currentMonth >= endMonth ? 'Completed' : 'Active'
+  return {
+    id: group.id,
+    name: group.name,
+    amount: group.amount,
+    winningAmount: group.winningAmount,
+    type: group.type,
+    startDate: group.startDate,
+    duration: group.duration,
+    description: group.description,
+    status,
+    groupPassword: decryptGroupPassword(group),
+    members: group.members.map(member => ({
+      id: member._id.toString(),
+      name: member.name,
+      phone: member.phone,
+      ranks: member.ranks,
+    })),
+  }
+}
+
+function publicGroupDto(group: InstanceType<typeof Group>) {
+  return {
+    id: group.id,
+    name: group.name,
+    amount: group.amount,
+    winningAmount: group.winningAmount,
+    type: group.type,
+    startDate: group.startDate,
+    duration: group.duration,
+    status: group.status,
+    description: group.description,
+    memberCount: group.members.length,
+  }
+}
+
+async function ownedGroup(req: AuthRequest, res: Response) {
+  const id = routeParam(req, 'id')
+  if (!id || !Types.ObjectId.isValid(id)) {
+    res.status(404).json({ error: 'Group not found' })
+    return null
+  }
+  const group = await Group.findOne({ _id: id, adminId: req.auth?.userId })
+    .select('+passwordIv +passwordAuthTag +passwordCiphertext +passwordLookup')
+  if (!group) res.status(404).json({ error: 'Group not found' })
+  return group
+}
+
+app.post('/api/auth/logout', (_req, res) => {
+  res.clearCookie(adminCookieName, { httpOnly: true, secure: production, sameSite: 'strict', path: '/' })
+  return res.status(204).end()
+})
+
+app.get('/api/health', (_req, res) => {
+  const connected = mongoose.connection.readyState === 1
+  return res.status(connected ? 200 : 503).json({ status: connected ? 'ok' : 'unavailable' })
+})
+
+app.get('/api/auth/me', authenticate, requireAdmin, async (req: AuthRequest, res) => {
+  const user = await User.findById(req.auth?.userId)
+  if (!user) return res.status(401).json({ error: 'Account no longer exists' })
+  return res.json({ id: user.id, name: user.name, email: user.email, role: user.role })
+})
+
+app.get('/api/auth/session', async (req, res) => {
+  const token = req.cookies[adminCookieName] as string | undefined
+  if (!token) return res.json({ user: null })
+  try {
+    const payload = jwt.verify(token, jwtSecret)
+    if (typeof payload === 'string' || payload.role !== 'admin' || typeof payload.userId !== 'string') {
+      return res.json({ user: null })
+    }
+    const user = await User.findOne({ _id: payload.userId, role: 'admin' })
+    return res.json({ user: user ? { id: user.id, name: user.name, email: user.email, role: user.role } : null })
+  } catch {
+    return res.json({ user: null })
+  }
+})
+
+function memberSession(req: Request, res: Response, next: NextFunction) {
+  const token = req.cookies[memberCookieName] as string | undefined
+  if (!token) return res.status(401).json({ error: 'Member sign-in required' })
+  try {
+    const payload = jwt.verify(token, jwtSecret)
+    if (typeof payload === 'string' || payload.role !== 'member' || typeof payload.groupId !== 'string' || typeof payload.passwordVersion !== 'number') {
+      return res.status(401).json({ error: 'Invalid member session' })
+    }
+    res.locals.memberSession = { groupId: payload.groupId, passwordVersion: payload.passwordVersion }
+    return next()
+  } catch {
+    return res.status(401).json({ error: 'Member session expired; please sign in again' })
+  }
+}
+
+app.post('/api/member/login', rateLimit({ windowMs: 15 * 60 * 1000, limit: 10 }), async (req, res) => {
+  const password = typeof req.body.password === 'string' ? req.body.password : ''
+  if (!password || password.length > 128) return res.status(401).json({ error: 'Incorrect password' })
+  const admin = await User.findOne({ role: 'admin' }).select('+passwordHash')
+  if (admin && await bcrypt.compare(password, admin.passwordHash)) {
+    const session = jwt.sign({ userId: admin.id, role: 'admin' }, jwtSecret, { expiresIn: '8h' })
+    res.clearCookie(memberCookieName, { httpOnly: true, secure: production, sameSite: 'strict', path: '/' })
+    res.cookie(adminCookieName, session, { httpOnly: true, secure: production, sameSite: 'strict', maxAge: 8 * 60 * 60 * 1000, path: '/' })
+    return res.json({ signedIn: true, role: 'admin' })
+  }
+  if (password.length < 12) return res.status(401).json({ error: 'Incorrect password' })
+  const group = await Group.findOne({ passwordLookup: groupPasswordLookup(password) })
+  if (!group) return res.status(401).json({ error: 'Incorrect password' })
+  const session = jwt.sign({ role: 'member', groupId: group.id, passwordVersion: group.passwordVersion }, jwtSecret, { expiresIn: '24h' })
+  res.clearCookie(adminCookieName, { httpOnly: true, secure: production, sameSite: 'strict', path: '/' })
+  res.cookie(memberCookieName, session, { httpOnly: true, secure: production, sameSite: 'strict', maxAge: 24 * 60 * 60 * 1000, path: '/' })
+  return res.json({ signedIn: true, role: 'member' })
+})
+
+app.post('/api/member/logout', (_req, res) => {
+  res.clearCookie(memberCookieName, { httpOnly: true, secure: production, sameSite: 'strict', path: '/' })
+  return res.status(204).end()
+})
+
+app.get('/api/member/group', memberSession, async (_req, res) => {
+  const session = res.locals.memberSession as { groupId: string; passwordVersion: number }
+  const group = await Group.findById(session.groupId)
+  if (!group || group.passwordVersion !== session.passwordVersion) return res.status(403).json({ error: 'Group password has changed; sign in again' })
+  return res.json({
+    ...publicGroupDto(group),
+    members: group.members.map(item => ({ id: item._id.toString(), name: item.name, ranks: item.ranks })),
+  })
+})
+
+app.get('/api/member/session', async (req, res) => {
+  const token = req.cookies[memberCookieName] as string | undefined
+  if (!token) return res.json({ group: null })
+  try {
+    const payload = jwt.verify(token, jwtSecret)
+    if (typeof payload === 'string' || payload.role !== 'member' || typeof payload.groupId !== 'string' || typeof payload.passwordVersion !== 'number') {
+      return res.json({ group: null })
+    }
+    const group = await Group.findById(payload.groupId)
+    if (!group || group.passwordVersion !== payload.passwordVersion) return res.json({ group: null })
+    return res.json({
+      group: {
+        ...publicGroupDto(group),
+        members: group.members.map(item => ({ id: item._id.toString(), name: item.name, ranks: item.ranks })),
+      },
+    })
+  } catch {
+    return res.json({ group: null })
+  }
+})
+
+app.use('/api', authenticate, requireAdmin)
+
+app.post('/api/auth/change-password', async (req: AuthRequest, res) => {
+  const currentPassword = typeof req.body.currentPassword === 'string' ? req.body.currentPassword : ''
+  const newPassword = typeof req.body.newPassword === 'string' ? req.body.newPassword : ''
+  if (newPassword.length < 12 || newPassword.length > 128) {
+    return res.status(400).json({ error: 'Choose a password between 12 and 128 characters' })
+  }
+  if (await Group.exists({ passwordLookup: groupPasswordLookup(newPassword) })) {
+    return res.status(400).json({ error: 'Administrator password must not match a group password' })
+  }
+  const user = await User.findById(req.auth?.userId).select('+passwordHash')
+  if (!user || !(await bcrypt.compare(currentPassword, user.passwordHash))) {
+    return res.status(400).json({ error: 'Current password is incorrect' })
+  }
+  user.passwordHash = await bcrypt.hash(newPassword, 12)
+  await user.save()
+  res.clearCookie(adminCookieName, { httpOnly: true, secure: production, sameSite: 'strict', path: '/' })
+  return res.status(204).end()
+})
+
+app.get('/api/groups', async (req: AuthRequest, res) => {
+  const groups = await Group.find({ adminId: req.auth?.userId })
+    .select('+passwordIv +passwordAuthTag +passwordCiphertext')
+    .sort({ createdAt: -1 })
+  return res.json(groups.map(groupDto))
+})
+
+app.post('/api/groups', async (req: AuthRequest, res) => {
+  if (!validGroupInput(req.body)) return res.status(400).json({ error: 'Check the group details and try again' })
+  const { groupPassword, ...groupFields } = req.body as Record<string, unknown> & { groupPassword: string }
+  if (await matchesAdminPassword(groupPassword, req.auth?.userId)) {
+    return res.status(400).json({ error: 'Group password must be different from the administrator password' })
+  }
+  const group = await Group.create({
+    ...groupFields,
+    adminId: req.auth?.userId,
+    passwordLookup: groupPasswordLookup(groupPassword),
+    ...encryptGroupPassword(groupPassword),
+  })
+  return res.status(201).json(groupDto(group))
+})
+
+app.patch('/api/groups/:id', async (req: AuthRequest, res) => {
+  if (!validGroupInput(req.body)) return res.status(400).json({ error: 'Check the group details and try again' })
+  const group = await ownedGroup(req, res)
+  if (!group) return
+  const { groupPassword, ...groupFields } = req.body as Record<string, unknown> & { groupPassword: string }
+  if (await matchesAdminPassword(groupPassword, req.auth?.userId)) {
+    return res.status(400).json({ error: 'Group password must be different from the administrator password' })
+  }
+  const nextLookup = groupPasswordLookup(groupPassword)
+  if (group.passwordLookup !== nextLookup) {
+    group.passwordVersion = (group.passwordVersion ?? 0) + 1
+    group.passwordLookup = nextLookup
+    Object.assign(group, encryptGroupPassword(groupPassword))
+  }
+  Object.assign(group, groupFields)
+  await group.save()
+  return res.json(groupDto(group))
+})
+
+app.delete('/api/groups/:id', async (req: AuthRequest, res) => {
+  const group = await ownedGroup(req, res)
+  if (!group) return
+  await group.deleteOne()
+  return res.status(204).end()
+})
+
+app.post('/api/groups/:id/members', async (req: AuthRequest, res) => {
+  const group = await ownedGroup(req, res)
+  if (!group) return
+  const name = typeof req.body.name === 'string' ? req.body.name.trim() : ''
+  const phone = typeof req.body.phone === 'string' ? req.body.phone.trim() : ''
+  if (!name || name.length > 120 || phone.length > 40) return res.status(400).json({ error: 'Enter a valid member name and phone number' })
+  group.members.push({ name, phone, ranks: [] })
+  await group.save()
+  return res.status(201).json(groupDto(group))
+})
+
+app.patch('/api/groups/:id/members/:memberId', async (req: AuthRequest, res) => {
+  const group = await ownedGroup(req, res)
+  if (!group) return
+  const member = group.members.id(routeParam(req, 'memberId'))
+  if (!member) return res.status(404).json({ error: 'Member not found' })
+  const name = typeof req.body.name === 'string' ? req.body.name.trim() : ''
+  const phone = typeof req.body.phone === 'string' ? req.body.phone.trim() : ''
+  if (!name || name.length > 120 || phone.length > 40) return res.status(400).json({ error: 'Enter a valid member name and phone number' })
+  member.name = name
+  member.phone = phone
+  await group.save()
+  return res.json(groupDto(group))
+})
+
+app.delete('/api/groups/:id/members/:memberId', async (req: AuthRequest, res) => {
+  const group = await ownedGroup(req, res)
+  if (!group) return
+  const member = group.members.id(routeParam(req, 'memberId'))
+  if (!member) return res.status(404).json({ error: 'Member not found' })
+  member.deleteOne()
+  await group.save()
+  return res.json(groupDto(group))
+})
+
+app.put('/api/groups/:id/members/:memberId/ranks', async (req: AuthRequest, res) => {
+  const group = await ownedGroup(req, res)
+  if (!group) return
+  const member = group.members.id(routeParam(req, 'memberId'))
+  const ranks: unknown = req.body.ranks
+  if (!member) return res.status(404).json({ error: 'Member not found' })
+  if (!Array.isArray(ranks) || ranks.some(rank => !Number.isInteger(rank) || rank < 1 || rank > 120)) {
+    return res.status(400).json({ error: 'Ranks must be whole numbers from 1 to 120' })
+  }
+  member.ranks = [...new Set(ranks as number[])].sort((a, b) => a - b)
+  await group.save()
+  return res.json(groupDto(group))
+})
+
+app.use('/api', (_req, res) => res.status(404).json({ error: 'API route not found' }))
+
+if (production) {
+  const webRoot = process.env.WEB_DIST_DIR || path.resolve(process.cwd(), 'dist')
+  app.use(express.static(webRoot, { index: false, maxAge: '1y', immutable: true }))
+  app.get('/{*path}', (_req, res, next) => {
+    res.sendFile(path.join(webRoot, 'index.html'), error => {
+      if (error) next(error)
+    })
+  })
+}
+
+app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
+  console.error(`API request failed: ${err.name}`)
+  if (err instanceof mongoose.Error.ValidationError || err.name === 'CastError') {
+    return res.status(400).json({ error: 'The submitted data is invalid' })
+  }
+  if ('code' in err && err.code === 11000) {
+    if ('keyPattern' in err && typeof err.keyPattern === 'object' && err.keyPattern !== null && 'passwordLookup' in err.keyPattern) {
+      return res.status(409).json({ error: 'Choose a unique group password; that password is already assigned to another group' })
+    }
+    return res.status(409).json({ error: 'That value is already in use' })
+  }
+  return res.status(500).json({ error: 'An unexpected server error occurred' })
+})
+
+async function start() {
+  await mongoose.connect(process.env.MONGODB_URI!, { serverSelectionTimeoutMS: 10000 })
+  const indexes = await Group.collection.indexes()
+  const legacyTokenIndex = indexes.find(index =>
+    index.name === 'token_1' && index.unique === true && index.key.token === 1,
+  )
+  if (legacyTokenIndex) await Group.collection.dropIndex('token_1')
+  await Group.collection.updateMany(
+    { $or: [{ token: { $exists: true } }, { invitationEnabled: { $exists: true } }] },
+    { $unset: { token: '', invitationEnabled: '' } },
+  )
+
+  const adminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase()
+  const adminPassword = process.env.ADMIN_PASSWORD
+  const adminName = process.env.ADMIN_NAME?.trim()
+  if (adminEmail && adminPassword && adminName) {
+    if (adminPassword.length < 8) throw new Error('ADMIN_PASSWORD must be at least 8 characters')
+    const existing = await User.findOne({ email: adminEmail })
+    if (!existing) {
+      await User.create({ email: adminEmail, name: adminName, passwordHash: await bcrypt.hash(adminPassword, 12), role: 'admin' })
+      console.info(`Created initial administrator ${adminEmail}`)
+    }
+  } else {
+    console.warn('Initial admin not configured. Set ADMIN_EMAIL, ADMIN_PASSWORD, and ADMIN_NAME to create one.')
+  }
+  const server = app.listen(port, () => console.info(`BC API listening on port ${port}`))
+  const shutdown = () => {
+    server.close(() => {
+      mongoose.disconnect().finally(() => process.exit(0))
+    })
+  }
+  process.once('SIGINT', shutdown)
+  process.once('SIGTERM', shutdown)
+}
+
+start().catch(error => {
+  console.error(`Unable to start BC API: ${error instanceof Error ? error.name : 'unknown error'}. Check the Atlas URI and network access settings.`)
+  process.exitCode = 1
+})
