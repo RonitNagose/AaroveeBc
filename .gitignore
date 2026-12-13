@@ -11,6 +11,8 @@ node_modules
 dist
 dist-server
 dist-ssr
+/public/index.html
+/public/assets/
 *.local
 .env
 .env.*

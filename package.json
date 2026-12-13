@@ -8,6 +8,7 @@
     "api": "tsx watch server/index.ts",
     "dev:all": "concurrently \"npm run api\" \"npm run dev\"",
     "build": "tsc -b && vite build && npm run build:api",
+    "build:vercel": "npm run build && cp -R dist/. public/",
     "build:api": "tsc -p tsconfig.server.json",
     "start": "node dist-server/server/index.js",
     "api:check": "tsc --noEmit -p tsconfig.server.json",

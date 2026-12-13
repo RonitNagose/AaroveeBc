@@ -45,7 +45,7 @@ function formatAmount(value:number) {
 }
 
 export default function App() {
-  const adminRoute = window.location.pathname === '/admin'
+  const adminRoute = window.location.pathname.replace(/\/+$/, '') === '/admin'
   const [groups,setGroups] = useState<BCGroup[]>(readGroups)
   const [authStatus,setAuthStatus] = useState<'loading'|'signed-out'|'ready'>(apiEnabled?'loading':'ready')
   const [admin,setAdmin] = useState<AdminUser|null>(null)
@@ -289,7 +289,7 @@ function MemberView({group,onExit,exitLabel='Admin preview'}:{group:BCGroup,onEx
 }
 
 function MemberPasswordLogin() {
-  const adminRoute = window.location.pathname === '/admin'
+  const adminRoute = window.location.pathname.replace(/\/+$/, '') === '/admin'
   const [group,setGroup]=useState<BCGroup|null>(null)
   const [error,setError]=useState('')
   const [loading,setLoading]=useState(!adminRoute)

@@ -11,11 +11,20 @@ The API creates the configured initial administrator on first successful databas
 
 Set `VITE_API_ENABLED=false` only for local UI previews. That mode uses browser-local demo data and is not connected to MongoDB.
 
-## Production build
+## Deploy on Vercel
 
-Run `npm run build`, then start the combined API and built frontend with `NODE_ENV=production npm start`. The app serves its frontend and `/api` from the same origin, and listens on the host-provided `PORT` (falling back to `API_PORT` or 3001 locally). Configure production environment variables in the hosting provider (do not upload `.env`), use HTTPS, set `CORS_ORIGIN` to the deployed origin, set `VITE_API_ENABLED=true` before the frontend build, and set Atlas network access to the API host.
+Import the GitHub repository as a Vercel project. `vercel.json` runs `npm run build:vercel`, which builds the frontend and copies its static files into `public/`; the Express app is exported for Vercel Functions. Configure these environment variables in Vercel (never upload `.env`):
 
-The frontend and API are built together. Deploy the project with production dependencies and the generated `dist/` and `dist-server/` folders. `npm run api:check` and `npm run lint` provide standalone code checks.
+- `MONGODB_URI`: Atlas connection string. Keep the existing database name if you want to use current data.
+- `JWT_SECRET`: random value of at least 32 characters.
+- `GROUP_PASSWORD_ENCRYPTION_KEY`: use the same key as the existing deployment to preserve group-password access.
+- `VITE_API_ENABLED=true`: required at build time.
+- `CORS_ORIGIN`: deployed site origin.
+- `ADMIN_EMAIL`, `ADMIN_PASSWORD`, and `ADMIN_NAME`: only required to create the first admin. When using the existing database, retain its existing admin account.
+
+Allow the Vercel deployment to connect to Atlas, preferably using static outbound IPs where available. Vercel supplies `PORT`; the local server falls back to `API_PORT` or 3001. After deployment, check `/api/health`, `/`, and `/admin`.
+
+For a traditional Node host, run `npm run build` and `NODE_ENV=production npm start`. `npm run api:check` and `npm run lint` provide standalone code checks.
 
 ## Current functionality and limitations
 

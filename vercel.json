@@ -1,0 +1,6 @@
+{
+  "buildCommand": "npm run build:vercel",
+  "rewrites": [
+    { "source": "/admin", "destination": "/index.html" }
+  ]
+}

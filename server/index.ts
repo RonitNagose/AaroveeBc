@@ -17,6 +17,7 @@ const production = process.env.NODE_ENV === 'production'
 const adminCookieName = 'aarovee_admin_session'
 const memberCookieName = 'aarovee_member_session'
 const groupPasswordKey = Buffer.from(process.env.GROUP_PASSWORD_ENCRYPTION_KEY ?? '', 'base64')
+let databaseConnection: Promise<void> | null = null
 
 if (!process.env.MONGODB_URI) throw new Error('MONGODB_URI is required')
 if (!jwtSecret || jwtSecret.length < 32) throw new Error('JWT_SECRET must be at least 32 characters')
@@ -56,6 +57,44 @@ const userSchema = new Schema({
 const Group = mongoose.model('BCGroup', groupSchema)
 const User = mongoose.model('User', userSchema)
 
+async function initializeDatabase() {
+  await mongoose.connect(process.env.MONGODB_URI!, { serverSelectionTimeoutMS: 10000 })
+  const indexes = await Group.collection.indexes()
+  const legacyTokenIndex = indexes.find(index =>
+    index.name === 'token_1' && index.unique === true && index.key.token === 1,
+  )
+  if (legacyTokenIndex) await Group.collection.dropIndex('token_1')
+  await Group.collection.updateMany(
+    { $or: [{ token: { $exists: true } }, { invitationEnabled: { $exists: true } }] },
+    { $unset: { token: '', invitationEnabled: '' } },
+  )
+
+  const adminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase()
+  const adminPassword = process.env.ADMIN_PASSWORD
+  const adminName = process.env.ADMIN_NAME?.trim()
+  if (adminEmail && adminPassword && adminName) {
+    if (adminPassword.length < 8) throw new Error('ADMIN_PASSWORD must be at least 8 characters')
+    const existing = await User.findOne({ email: adminEmail })
+    if (!existing) {
+      await User.create({ email: adminEmail, name: adminName, passwordHash: await bcrypt.hash(adminPassword, 12), role: 'admin' })
+      console.info(`Created initial administrator ${adminEmail}`)
+    }
+  } else {
+    console.warn('Initial admin not configured. Set ADMIN_EMAIL, ADMIN_PASSWORD, and ADMIN_NAME to create one.')
+  }
+}
+
+function connectToDatabase() {
+  if (mongoose.connection.readyState === 1) return Promise.resolve()
+  if (!databaseConnection) {
+    databaseConnection = initializeDatabase().catch(error => {
+      databaseConnection = null
+      throw error
+    })
+  }
+  return databaseConnection
+}
+
 type AuthRequest = Request & { auth?: { userId: string; role: string } }
 function routeParam(req: Request, key: string) {
   const value = req.params[key]
@@ -67,6 +106,9 @@ app.use(helmet())
 app.use(cors({ origin: (process.env.CORS_ORIGIN || 'http://localhost:5173').split(',').map(origin => origin.trim()), credentials: true }))
 app.use(cookieParser())
 app.use(express.json({ limit: '100kb' }))
+app.use('/api', (_req, _res, next) => {
+  connectToDatabase().then(() => next()).catch(next)
+})
 
 function authenticate(req: AuthRequest, res: Response, next: NextFunction) {
   const token = req.cookies[adminCookieName] as string | undefined
@@ -410,7 +452,7 @@ app.put('/api/groups/:id/members/:memberId/ranks', async (req: AuthRequest, res)
 
 app.use('/api', (_req, res) => res.status(404).json({ error: 'API route not found' }))
 
-if (production) {
+if (production && !process.env.VERCEL) {
   const webRoot = process.env.WEB_DIST_DIR || path.resolve(process.cwd(), 'dist')
   app.use(express.static(webRoot, { index: false, maxAge: '1y', immutable: true }))
   app.get('/{*path}', (_req, res, next) => {
@@ -435,30 +477,7 @@ app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
 })
 
 async function start() {
-  await mongoose.connect(process.env.MONGODB_URI!, { serverSelectionTimeoutMS: 10000 })
-  const indexes = await Group.collection.indexes()
-  const legacyTokenIndex = indexes.find(index =>
-    index.name === 'token_1' && index.unique === true && index.key.token === 1,
-  )
-  if (legacyTokenIndex) await Group.collection.dropIndex('token_1')
-  await Group.collection.updateMany(
-    { $or: [{ token: { $exists: true } }, { invitationEnabled: { $exists: true } }] },
-    { $unset: { token: '', invitationEnabled: '' } },
-  )
-
-  const adminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase()
-  const adminPassword = process.env.ADMIN_PASSWORD
-  const adminName = process.env.ADMIN_NAME?.trim()
-  if (adminEmail && adminPassword && adminName) {
-    if (adminPassword.length < 8) throw new Error('ADMIN_PASSWORD must be at least 8 characters')
-    const existing = await User.findOne({ email: adminEmail })
-    if (!existing) {
-      await User.create({ email: adminEmail, name: adminName, passwordHash: await bcrypt.hash(adminPassword, 12), role: 'admin' })
-      console.info(`Created initial administrator ${adminEmail}`)
-    }
-  } else {
-    console.warn('Initial admin not configured. Set ADMIN_EMAIL, ADMIN_PASSWORD, and ADMIN_NAME to create one.')
-  }
+  await connectToDatabase()
   const server = app.listen(port, () => console.info(`BC API listening on port ${port}`))
   const shutdown = () => {
     server.close(() => {
@@ -469,7 +488,11 @@ async function start() {
   process.once('SIGTERM', shutdown)
 }
 
-start().catch(error => {
-  console.error(`Unable to start BC API: ${error instanceof Error ? error.name : 'unknown error'}. Check the Atlas URI and network access settings.`)
-  process.exitCode = 1
-})
+if (!process.env.VERCEL) {
+  start().catch(error => {
+    console.error(`Unable to start BC API: ${error instanceof Error ? error.name : 'unknown error'}. Check the Atlas URI and network access settings.`)
+    process.exitCode = 1
+  })
+}
+
+export default app
