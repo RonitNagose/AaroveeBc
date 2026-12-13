@@ -9,7 +9,7 @@
 
 The API creates the configured initial administrator on first successful database connection. There is no public admin registration. Login sessions are stored in HttpOnly, SameSite cookies; HTTPS is required in production.
 
-Set `VITE_API_ENABLED=false` only for local UI previews. That mode uses browser-local demo data and is not connected to MongoDB.
+The React app always loads and saves group and member data through the Express API backed by MongoDB. There is no browser-local demo-data mode.
 
 ## Deploy on Vercel
 
@@ -18,7 +18,6 @@ Import the GitHub repository as a Vercel project. `vercel.json` runs `npm run bu
 - `MONGODB_URI`: Atlas connection string. Keep the existing database name if you want to use current data.
 - `JWT_SECRET`: random value of at least 32 characters.
 - `GROUP_PASSWORD_ENCRYPTION_KEY`: use the same key as the existing deployment to preserve group-password access.
-- `VITE_API_ENABLED=true`: required at build time.
 - `CORS_ORIGIN`: deployed site origin.
 - `ADMIN_EMAIL`, `ADMIN_PASSWORD`, and `ADMIN_NAME`: only required to create the first admin. When using the existing database, retain its existing admin account.
 

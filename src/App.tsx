@@ -1,42 +1,10 @@
 import { useEffect, useState } from 'react'
 import {
-  Bell, CalendarDays, Check, ChevronDown, ChevronRight, Edit3,
+  Bell, CalendarDays, Check, ChevronRight, Edit3,
   ExternalLink, LayoutDashboard, Menu, Plus, Search,
   Trash2, UserRoundPlus, Users, X
 } from 'lucide-react'
-import { api, apiEnabled, type AdminUser } from './lib/api'
-
-type Member = { id: string; name: string; ranks: number[]; phone?: string }
-type BCGroup = {
-  id: string; name: string; amount: number; winningAmount: number; type: string; startDate: string;
-  duration: number; description: string; groupPassword: string; status: 'Active' | 'Upcoming' | 'Completed';
-  members: Member[]
-}
-
-const uid = () => crypto.randomUUID()
-const seedGroups: BCGroup[] = [
-  { id:'family-2027', name:'Family BC 2027', amount:5000, winningAmount:50000, type:'Family', startDate:'2027-01-01', duration:12, description:'A private committee for family goals.', groupPassword:'family-demo-2027', status:'Upcoming',
-    members:[{id:uid(),name:'Rahul Sharma',ranks:[1,2]},{id:uid(),name:'Amit Patel',ranks:[2]},{id:uid(),name:'Priya Singh',ranks:[2]},{id:uid(),name:'Sneha Joshi',ranks:[3]},{id:uid(),name:'Rohit Mehta',ranks:[4]},{id:uid(),name:'Kavya Shah',ranks:[]}] },
-  { id:'office-circle', name:'Office Friends Circle', amount:3000, winningAmount:30000, type:'Friends', startDate:'2026-09-01', duration:10, description:'Monthly savings circle.', groupPassword:'office-demo-2027', status:'Active',
-    members:[{id:uid(),name:'Anita Rao',ranks:[1]},{id:uid(),name:'Vikas Kumar',ranks:[1]},{id:uid(),name:'Neha Gupta',ranks:[2]},{id:uid(),name:'Arjun Das',ranks:[3]}] },
-  { id:'neighbors-2026', name:'Neighbourhood BC', amount:2000, winningAmount:24000, type:'Community', startDate:'2026-01-01', duration:12, description:'Neighbourhood monthly committee.', groupPassword:'community-demo-2027', status:'Completed',
-    members:[{id:uid(),name:'Manoj Verma',ranks:[1]},{id:uid(),name:'Sunita Roy',ranks:[2]},{id:uid(),name:'Deepak Jain',ranks:[3]}] },
-]
-
-function readGroups(): BCGroup[] {
-  const saved = localStorage.getItem('bc-groups')
-  if (!saved) return seedGroups
-  const parsed = JSON.parse(saved) as BCGroup[]
-  return parsed.map(group => ({
-    ...group,
-    winningAmount: group.winningAmount ?? group.amount * (group.duration || 12),
-    groupPassword: group.groupPassword ?? '',
-    members: group.members.map(member => {
-      const legacy = member as Member & { rank?: number | null }
-      return { ...member, ranks: legacy.ranks ?? (legacy.rank ? [legacy.rank] : []) }
-    }),
-  }))
-}
+import { api, type AdminUser, type BCGroup, type Member } from './lib/api'
 function formatDate(value: string) {
   return new Intl.DateTimeFormat('en-IN',{day:'numeric',month:'short',year:'numeric'}).format(new Date(`${value}T12:00:00`))
 }
@@ -46,8 +14,8 @@ function formatAmount(value:number) {
 
 export default function App() {
   const adminRoute = window.location.pathname.replace(/\/+$/, '') === '/admin'
-  const [groups,setGroups] = useState<BCGroup[]>(readGroups)
-  const [authStatus,setAuthStatus] = useState<'loading'|'signed-out'|'ready'>(apiEnabled?'loading':'ready')
+  const [groups,setGroups] = useState<BCGroup[]>([])
+  const [authStatus,setAuthStatus] = useState<'loading'|'signed-out'|'ready'>('loading')
   const [admin,setAdmin] = useState<AdminUser|null>(null)
   const [view,setView] = useState<'dashboard'|'group'|'member'>('dashboard')
   const [selectedId,setSelectedId] = useState('')
@@ -59,7 +27,7 @@ export default function App() {
   const [mobileNav,setMobileNav] = useState(false)
 
   useEffect(()=>{
-    if(!apiEnabled||!adminRoute||authStatus!=='loading')return
+    if(!adminRoute||authStatus!=='loading')return
     api.session()
       .then(async({user})=>{
         if(!user){setAuthStatus('signed-out');return}
@@ -68,7 +36,6 @@ export default function App() {
       })
       .catch(()=>setAuthStatus('signed-out'))
   },[adminRoute,authStatus])
-  useEffect(()=>{if(!apiEnabled)localStorage.setItem('bc-groups',JSON.stringify(groups))},[groups])
 
   const selected=groups.find(g=>g.id===selectedId)
   const notify=(message:string)=>{setToast(message);window.setTimeout(()=>setToast(''),2600)}
@@ -80,38 +47,36 @@ export default function App() {
     const payload={name:String(data.get('name')),amount:Number(data.get('amount')),winningAmount:Number(data.get('winningAmount')||0),type:String(data.get('type')),startDate:String(data.get('startDate')),duration:Number(data.get('duration')),description:String(data.get('description')||''),groupPassword:String(data.get('groupPassword')||'')}
     try {
       if(existing){
-        if(apiEnabled){const updated=await api.updateGroup(existing.id,payload);setGroups(gs=>gs.map(g=>g.id===existing.id?updated:g))}
-        else setGroups(gs=>gs.map(g=>g.id===existing.id?{...g,...payload}:g))
+        const updated=await api.updateGroup(existing.id,payload)
+        setGroups(gs=>gs.map(g=>g.id===existing.id?updated:g))
         notify('Group information updated')
       } else {
-        if(apiEnabled){const created=await api.createGroup(payload);setGroups(gs=>[created,...gs])}
-        else{const id=uid();setGroups(gs=>[{id,...payload,status:'Upcoming',members:[]},...gs])}
+        const created=await api.createGroup(payload)
+        setGroups(gs=>[created,...gs])
         notify('BC group created')
       }
       setModal(null)
     } catch(error) { notify(error instanceof Error?error.message:'Could not save group') }
   }
-  const deleteGroup=async()=>{if(!selected)return;try{if(apiEnabled)await api.deleteGroup(selected.id);setGroups(gs=>gs.filter(g=>g.id!==selected.id));setModal(null);setView('dashboard');notify('Group deleted')}catch(error){notify(error instanceof Error?error.message:'Could not delete group')}}
+  const deleteGroup=async()=>{if(!selected)return;try{await api.deleteGroup(selected.id);setGroups(gs=>gs.filter(g=>g.id!==selected.id));setModal(null);setView('dashboard');notify('Group deleted')}catch(error){notify(error instanceof Error?error.message:'Could not delete group')}}
   const saveMember=async(event:React.FormEvent<HTMLFormElement>)=>{
     event.preventDefault();if(!selected)return
     const data=new FormData(event.currentTarget), name=String(data.get('name')).trim(), phone=String(data.get('phone')||'')
     if(!name)return
     try {
-      if(apiEnabled){
-        const updated=memberToEdit?await api.updateMember(selected.id,memberToEdit.id,{name,phone}):await api.createMember(selected.id,{name,phone})
-        setGroups(gs=>gs.map(g=>g.id===selected.id?updated:g))
-      } else setGroups(gs=>gs.map(g=>g.id===selected.id?{...g,members:memberToEdit?g.members.map(m=>m.id===memberToEdit.id?{...m,name,phone}:m):[...g.members,{id:uid(),name,phone,ranks:[]}]}:g))
+      const updated=memberToEdit?await api.updateMember(selected.id,memberToEdit.id,{name,phone}):await api.createMember(selected.id,{name,phone})
+      setGroups(gs=>gs.map(g=>g.id===selected.id?updated:g))
       setModal(null);setMemberToEdit(null);notify(memberToEdit?'Member updated':'Member added')
     }catch(error){notify(error instanceof Error?error.message:'Could not save member')}
   }
-  const removeMember=async(memberId:string)=>{try{if(apiEnabled){const updated=await api.deleteMember(selectedId,memberId);setGroups(gs=>gs.map(g=>g.id===selectedId?updated:g))}else setGroups(gs=>gs.map(g=>g.id===selectedId?{...g,members:g.members.filter(m=>m.id!==memberId)}:g));notify('Member removed')}catch(error){notify(error instanceof Error?error.message:'Could not remove member')}}
+  const removeMember=async(memberId:string)=>{try{const updated=await api.deleteMember(selectedId,memberId);setGroups(gs=>gs.map(g=>g.id===selectedId?updated:g));notify('Member removed')}catch(error){notify(error instanceof Error?error.message:'Could not remove member')}}
   const updateRank=async(memberId:string,rank:number)=>{
     const group=groups.find(g=>g.id===selectedId), member=group?.members.find(m=>m.id===memberId)
     if(!member)return
     const ranks=member.ranks.includes(rank)?member.ranks.filter(r=>r!==rank):[...member.ranks,rank].sort((a,b)=>a-b)
     try{
-      if(apiEnabled){const updated=await api.updateRanks(selectedId,memberId,ranks);setGroups(gs=>gs.map(g=>g.id===selectedId?updated:g))}
-      else setGroups(gs=>gs.map(g=>g.id===selectedId?{...g,members:g.members.map(m=>m.id===memberId?{...m,ranks}:m)}:g))
+      const updated=await api.updateRanks(selectedId,memberId,ranks)
+      setGroups(gs=>gs.map(g=>g.id===selectedId?updated:g))
     }catch(error){notify(error instanceof Error?error.message:'Could not update ranks')}
   }
   const signOut=()=>{
@@ -127,9 +92,9 @@ export default function App() {
     }catch(error){notify(error instanceof Error?error.message:'Could not change password')}
   }
 
-  if(apiEnabled&&!adminRoute)return <MemberPasswordLogin/>
-  if(apiEnabled&&authStatus==='loading')return <div className="flex min-h-screen items-center justify-center text-sm text-[#7d8798]">Connecting to Aarovee BC Service…</div>
-  if(apiEnabled&&authStatus==='signed-out')return <MemberPasswordLogin/>
+  if(!adminRoute)return <MemberPasswordLogin/>
+  if(authStatus==='loading')return <div className="flex min-h-screen items-center justify-center text-sm text-[#7d8798]">Connecting to Aarovee BC Service…</div>
+  if(authStatus==='signed-out')return <MemberPasswordLogin/>
 
   return (
     <div className="min-h-screen bg-[#f5f7fb] text-[#172033]">
@@ -142,7 +107,7 @@ export default function App() {
               <button onClick={()=>setView('dashboard')} className="mb-1 flex h-11 w-full items-center rounded-lg px-3 text-sm text-slate-400 hover:bg-[#1a2336] hover:text-white"><Users size={18} className="mr-3"/>My BC Groups</button>
             </nav>
             <div className="absolute bottom-5 left-3 right-3"><div className="mb-3 rounded-xl border border-white/10 bg-white/[0.04] p-3"><div className="mb-2 text-xs text-slate-400">Admin workspace</div><button onClick={()=>groups[0]&&openMemberView(groups[0].id)} className="flex w-full items-center text-sm text-slate-200">Preview member view<ExternalLink size={14} className="ml-auto"/></button></div>
-              <div className="flex items-center px-2"><div className="flex h-9 w-9 items-center justify-center rounded-full bg-[#f1b76b] text-xs font-bold text-[#5c3a11]">{(admin?.name||'Ronit Nagose').split(' ').map(x=>x[0]).slice(0,2).join('')}</div><div className="ml-3 min-w-0 flex-1"><div className="truncate text-sm">{admin?.name||'Ronit Nagose'}</div><div className="text-xs text-slate-400">Administrator</div></div>{apiEnabled?<div className="ml-auto flex flex-col items-end gap-1"><button onClick={()=>setModal('password')} className="text-xs text-slate-400 hover:text-white">Password</button><button onClick={signOut} className="text-xs text-slate-400 hover:text-white">Sign out</button></div>:<ChevronDown size={16} className="ml-auto text-slate-400"/>}</div>
+              <div className="flex items-center px-2"><div className="flex h-9 w-9 items-center justify-center rounded-full bg-[#f1b76b] text-xs font-bold text-[#5c3a11]">{(admin?.name||'Administrator').split(' ').map(x=>x[0]).slice(0,2).join('')}</div><div className="ml-3 min-w-0 flex-1"><div className="truncate text-sm">{admin?.name||'Administrator'}</div><div className="text-xs text-slate-400">Administrator</div></div><div className="ml-auto flex flex-col items-end gap-1"><button onClick={()=>setModal('password')} className="text-xs text-slate-400 hover:text-white">Password</button><button onClick={signOut} className="text-xs text-slate-400 hover:text-white">Sign out</button></div></div>
             </div>
           </aside>
           <main className="lg:ml-[248px]">
@@ -153,7 +118,7 @@ export default function App() {
 
       {view==='dashboard' && (
         <div className="p-5 lg:p-8">
-          <div className="mb-7"><h1 className="text-[26px] font-bold tracking-tight">Good morning, Ronit</h1><p className="mt-1 text-sm text-[#7d8798]">Here’s what’s happening with your BC groups.</p></div>
+          <div className="mb-7"><h1 className="text-[26px] font-bold tracking-tight">Good morning, {admin?.name.split(' ')[0]||'there'}</h1><p className="mt-1 text-sm text-[#7d8798]">Here’s what’s happening with your BC groups.</p></div>
           <Stats groups={groups}/>
           <div className="mt-8 flex items-end justify-between"><div><h2 className="text-lg font-bold">My BC Groups</h2><p className="mt-1 text-sm text-[#8a94a5]">{groups.length} groups in your workspace</p></div></div>
           <div className="mt-4 grid gap-4 md:grid-cols-2 xl:grid-cols-3">

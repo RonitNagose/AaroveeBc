@@ -72,5 +72,3 @@ export const api = {
   updateRanks: (groupId: string, memberId: string, ranks: number[]) =>
     request<BCGroup>(`/groups/${groupId}/members/${memberId}/ranks`, { method: 'PUT', body: JSON.stringify({ ranks }) }),
 }
-
-export const apiEnabled = import.meta.env.VITE_API_ENABLED === 'true'
