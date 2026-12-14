@@ -93,7 +93,7 @@ export default function App() {
   }
 
   if(!adminRoute)return <MemberPasswordLogin/>
-  if(authStatus==='loading')return <div className="flex min-h-screen items-center justify-center text-sm text-[#7d8798]">Connecting to Aarovee BC Service…</div>
+  if(authStatus==='loading')return <div className="flex min-h-screen items-center justify-center text-sm text-[#7d8798]">Connecting to Altraverse BC Service…</div>
   if(authStatus==='signed-out')return <MemberPasswordLogin/>
 
   return (
@@ -101,7 +101,7 @@ export default function App() {
       {view==='member' ? null : (
         <>
           <aside className={`${mobileNav?'translate-x-0':'-translate-x-full'} fixed inset-y-0 left-0 z-40 w-[248px] bg-[#10182b] text-white transition-transform lg:translate-x-0`}>
-            <div className="flex h-20 items-center px-6"><div className="mr-3 flex h-9 w-9 items-center justify-center rounded-xl bg-[#5d5fef] font-bold">BC</div><div><div className="font-semibold">Aarovee BC Service</div><div className="text-[11px] text-slate-400">Committee workspace</div></div><button className="ml-auto lg:hidden" onClick={()=>setMobileNav(false)}><X size={20}/></button></div>
+            <div className="flex h-20 items-center px-6"><div className="mr-3 flex h-9 w-9 items-center justify-center rounded-xl bg-[#5d5fef] font-bold">BC</div><div><div className="font-semibold">Altraverse BC Service</div><div className="text-[11px] text-slate-400">Committee workspace</div></div><button className="ml-auto lg:hidden" onClick={()=>setMobileNav(false)}><X size={20}/></button></div>
             <nav className="mt-5 px-3">
               <button onClick={()=>setView('dashboard')} className="mb-1 flex h-11 w-full items-center rounded-lg bg-[#242d42] px-3 text-sm"><LayoutDashboard size={18} className="mr-3"/>Dashboard</button>
               <button onClick={()=>setView('dashboard')} className="mb-1 flex h-11 w-full items-center rounded-lg px-3 text-sm text-slate-400 hover:bg-[#1a2336] hover:text-white"><Users size={18} className="mr-3"/>My BC Groups</button>
@@ -249,7 +249,7 @@ function PasswordInput({className='',...props}:Omit<React.InputHTMLAttributes<HT
 function MemberView({group,onExit,exitLabel='Admin preview'}:{group:BCGroup,onExit():void,exitLabel?:string}) {
   const ranked=[...group.members].sort((a,b)=>((a.ranks[0]??999)-(b.ranks[0]??999))||a.name.localeCompare(b.name))
   return <div className="min-h-screen bg-[#f5f7fb]">
-    <header className="border-b border-[#e7ebf1] bg-white"><div className="mx-auto flex h-16 max-w-[1120px] items-center px-5"><div className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#6264df] font-bold text-white">BC</div><span className="ml-3 font-bold">Aarovee BC Service</span><button onClick={onExit} className="ml-auto text-sm text-[#7d8798]">{exitLabel}</button></div></header>
+    <header className="border-b border-[#e7ebf1] bg-white"><div className="mx-auto flex h-16 max-w-[1120px] items-center px-5"><div className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#6264df] font-bold text-white">BC</div><span className="ml-3 font-bold">Altraverse BC Service</span><button onClick={onExit} className="ml-auto text-sm text-[#7d8798]">{exitLabel}</button></div></header>
     <main className="mx-auto max-w-[1120px] px-5 py-7 lg:py-10">
       <div className="overflow-hidden rounded-2xl border border-[#e3e7ef] bg-white"><div className="bg-[linear-gradient(135deg,#171f35,#252d50)] p-4 text-white sm:p-6 md:p-8"><Status status={group.status}/><h1 className="mt-2 text-xl font-bold sm:text-2xl md:text-3xl">{group.name}</h1><p className="mt-2 text-xl font-semibold text-[#cfd1ff] sm:text-2xl">{formatAmount(group.winningAmount)} <span className="text-xs font-normal text-slate-300 sm:text-sm">Winning Price</span></p><div className="mt-4 grid grid-cols-2 gap-3 border-t border-white/10 pt-4 text-xs sm:mt-6 sm:gap-4 sm:pt-5 sm:text-sm md:grid-cols-5"><div><p className="text-slate-400">Participation amount</p><b className="mt-1 block">{formatAmount(group.amount)}</b></div><div><p className="text-slate-400">Group type</p><b className="mt-1 block">{group.type}</b></div><div><p className="text-slate-400">Starting date</p><b className="mt-1 block">{formatDate(group.startDate)}</b></div><div><p className="text-slate-400">Duration</p><b className="mt-1 block">{group.duration} Months</b></div><div><p className="text-slate-400">Members</p><b className="mt-1 block">{group.members.length} People</b></div></div></div></div>
       <div className="mt-5"><section className="overflow-hidden rounded-2xl border border-[#e3e7ef] bg-white"><div className="border-b border-[#edf0f4] p-4 sm:p-5"><h2 className="font-bold">Members list and their turn</h2></div><div className="divide-y divide-[#f0f2f6]">{ranked.map(m=><div key={m.id} className="flex items-center px-4 py-3 sm:px-5 sm:py-4"><div className="mr-3 flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#f1f2ff] text-xs font-bold text-[#6264df]">{m.name.split(' ').map(x=>x[0]).slice(0,2).join('')}</div><p className="min-w-0 flex-1 truncate font-semibold">{m.name}</p>{m.ranks.length?<div className="ml-2 flex flex-wrap justify-end gap-1">{m.ranks.map(rank=><span key={rank} className="rounded-full bg-[#6264df] px-2.5 py-1 text-xs font-bold text-white">Rank {rank}</span>)}</div>:<span className="ml-2 rounded-full bg-slate-100 px-2.5 py-1 text-xs text-slate-500">Unassigned</span>}</div>)}</div></section></div>
@@ -299,7 +299,7 @@ function MemberPasswordLogin() {
 
   return <main className="flex min-h-screen items-center justify-center bg-[#f5f7fb] p-5">
     <div className="w-full max-w-[440px] rounded-2xl border border-[#e5e9f0] bg-white p-6 shadow-sm sm:p-8">
-      <div className="mb-6 flex items-center"><div className="mr-3 flex h-10 w-10 items-center justify-center rounded-xl bg-[#6264df] font-bold text-white">BC</div><div><h1 className="font-bold">Aarovee BC Service</h1><p className="text-xs text-[#8a94a5]">Sign in</p></div></div>
+      <div className="mb-6 flex items-center"><div className="mr-3 flex h-10 w-10 items-center justify-center rounded-xl bg-[#6264df] font-bold text-white">BC</div><div><h1 className="font-bold">Altraverse BC Service</h1><p className="text-xs text-[#8a94a5]">Sign in</p></div></div>
       <h2 className="text-xl font-bold">Sign in</h2><p className="mt-1 text-sm text-[#7d8798]">Enter your group password.</p>
       <form onSubmit={submit} className="mt-5">
         <label className="mb-2 block text-sm font-semibold">Group password</label><PasswordInput name="password" autoComplete="off" maxLength={128} minLength={6} required/>
