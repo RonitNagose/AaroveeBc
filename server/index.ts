@@ -173,7 +173,7 @@ function validGroupInput(body: Record<string, unknown>) {
     && typeof type === 'string' && type.trim().length > 0 && type.length <= 80
     && parsedDate !== null && !Number.isNaN(parsedDate.getTime()) && parsedDate.toISOString().slice(0, 10) === startDate
     && Number.isInteger(Number(duration)) && Number(duration) > 0 && Number(duration) <= 120
-    && typeof groupPassword === 'string' && groupPassword.length >= 12 && groupPassword.length <= 128
+    && typeof groupPassword === 'string' && groupPassword.length >= 6 && groupPassword.length <= 128
     && (description === undefined || (typeof description === 'string' && description.length <= 2000))
 }
 
@@ -287,7 +287,7 @@ app.post('/api/member/login', rateLimit({ windowMs: 15 * 60 * 1000, limit: 10 })
     res.cookie(adminCookieName, session, { httpOnly: true, secure: production, sameSite: 'strict', maxAge: 8 * 60 * 60 * 1000, path: '/' })
     return res.json({ signedIn: true, role: 'admin' })
   }
-  if (password.length < 12) return res.status(401).json({ error: 'Incorrect password' })
+  if (password.length < 6) return res.status(401).json({ error: 'Incorrect password' })
   const group = await Group.findOne({ passwordLookup: groupPasswordLookup(password) })
   if (!group) return res.status(401).json({ error: 'Incorrect password' })
   const session = jwt.sign({ role: 'member', groupId: group.id, passwordVersion: group.passwordVersion }, jwtSecret, { expiresIn: '24h' })
