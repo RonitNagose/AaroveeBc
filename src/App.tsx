@@ -113,7 +113,7 @@ export default function App() {
           <main className="lg:ml-[248px]">
             <header className="flex h-20 items-center border-b border-[#e8ecf3] bg-white px-5 lg:px-8"><button className="mr-3 lg:hidden" onClick={()=>setMobileNav(true)}><Menu size={22}/></button>
               <div className="relative hidden max-w-[360px] flex-1 sm:block"><Search size={17} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#9ba5b7]"/><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search groups or members..." className="h-10 w-full rounded-lg border border-[#e3e7ef] bg-[#fafbfc] pl-10 pr-4 text-sm outline-none focus:border-[#7779ef]"/></div>
-              <div className="ml-auto flex items-center gap-3"><button className="relative flex h-10 w-10 items-center justify-center rounded-lg border border-[#e7eaf0]"><Bell size={18}/><span className="absolute right-2 top-2 h-1.5 w-1.5 rounded-full bg-[#ef6a6a]"/></button><button onClick={()=>setModal('create')} className="hidden h-10 items-center rounded-lg bg-[#6264df] px-4 text-sm font-semibold text-white shadow-sm sm:flex"><Plus size={17} className="mr-2"/>Create New Group</button></div>
+              <div className="ml-auto flex items-center gap-3"><button className="relative flex h-10 w-10 items-center justify-center rounded-lg border border-[#e7eaf0]"><Bell size={18}/><span className="absolute right-2 top-2 h-1.5 w-1.5 rounded-full bg-[#ef6a6a]"/></button><button onClick={()=>setModal('create')} className="flex h-10 items-center rounded-lg bg-[#6264df] px-4 text-sm font-semibold text-white shadow-sm"><Plus size={17} className="mr-2"/>Create New Group</button></div>
             </header>
 
       {view==='dashboard' && (
