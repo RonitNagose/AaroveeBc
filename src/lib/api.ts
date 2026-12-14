@@ -2,6 +2,8 @@ export type Member = {
   id: string
   name: string
   ranks: number[]
+  sponsorMemberNames: string[]
+  manualRank?: number | null
   phone?: string
 }
 export type BCGroup = {
@@ -16,7 +18,17 @@ export type BCGroup = {
   groupPassword: string
   status: 'Active' | 'Upcoming' | 'Completed'
   members: Member[]
+  currentMonthNumber?: number
+  winnerDraft?: { memberId: string; name: string; monthNumber: number } | null
+  winners?: GroupWinner[]
+  currentWinner?: GroupWinner | null
+  latestWinner?: (Pick<GroupWinner, 'name' | 'monthNumber' | 'publishedAt'> & Partial<Pick<GroupWinner, 'id' | 'memberId'>>) | null
+  winnerCorrections?: WinnerCorrection[]
+  excludedMemberIds?: string[]
 }
+
+export type GroupWinner = { id: string; memberId: string; name: string; originalMemberId: string; originalName: string; corrected: boolean; monthNumber: number; status: 'published'; publishedAt: string }
+export type WinnerCorrection = { id: string; winnerId: string; fromMemberId: string; fromName: string; toMemberId: string; toName: string; reason: string; correctedBy: string; correctedAt: string }
 
 export type AdminUser = { id: string; name: string; email: string; role: 'admin' }
 
@@ -70,12 +82,18 @@ export const api = {
   updateGroup: (id: string, data: Omit<BCGroup, 'id' | 'status' | 'members'>) =>
     request<BCGroup>(`/groups/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
   deleteGroup: (id: string) => request<void>(`/groups/${id}`, { method: 'DELETE' }),
-  createMember: (groupId: string, data: { name: string; phone: string }) =>
+  createMember: (groupId: string, data: { name: string; phone: string; sponsorMemberNames: string[]; manualRank: number | null }) =>
     request<BCGroup>(`/groups/${groupId}/members`, { method: 'POST', body: JSON.stringify(data) }),
-  updateMember: (groupId: string, memberId: string, data: { name: string; phone: string }) =>
+  updateMember: (groupId: string, memberId: string, data: { name: string; phone: string; sponsorMemberNames: string[]; manualRank: number | null }) =>
     request<BCGroup>(`/groups/${groupId}/members/${memberId}`, { method: 'PATCH', body: JSON.stringify(data) }),
   deleteMember: (groupId: string, memberId: string) =>
     request<BCGroup>(`/groups/${groupId}/members/${memberId}`, { method: 'DELETE' }),
   updateRanks: (groupId: string, memberId: string, ranks: number[]) =>
     request<BCGroup>(`/groups/${groupId}/members/${memberId}/ranks`, { method: 'PUT', body: JSON.stringify({ ranks }) }),
+  selectWinner: (groupId: string, memberId: string) =>
+    request<BCGroup>(`/groups/${groupId}/winner-draft`, { method: 'PUT', body: JSON.stringify({ memberId }) }),
+  publishWinner: (groupId: string) =>
+    request<BCGroup>(`/groups/${groupId}/winner-publish`, { method: 'POST' }),
+  correctWinner: (groupId: string, data: { winnerId: string; replacementMemberId: string; reason: string }) =>
+    request<BCGroup>(`/groups/${groupId}/winner-correction`, { method: 'POST', body: JSON.stringify(data) }),
 }

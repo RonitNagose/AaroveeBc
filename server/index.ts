@@ -27,6 +27,35 @@ const memberSchema = new Schema({
   name: { type: String, required: true, trim: true, maxlength: 120 },
   phone: { type: String, trim: true, maxlength: 40, default: '' },
   ranks: { type: [Number], default: [] },
+  sponsorMemberNames: { type: [{ type: String, trim: true, maxlength: 120 }], default: [] },
+  manualRank: { type: Number, min: 1, max: 999999, default: null, validate: (rank: number | null) => rank === null || Number.isInteger(rank) },
+  // Retained for compatibility with data written by the earlier sponsor-count version.
+  sponsorMembers: { type: Number, min: 0, default: 0, validate: Number.isInteger },
+}, { timestamps: true })
+
+const groupWinnerSchema = new Schema({
+  memberId: { type: Schema.Types.ObjectId, required: true },
+  name: { type: String, required: true, trim: true, maxlength: 120 },
+  monthNumber: { type: Number, required: true, min: 1 },
+  status: { type: String, enum: ['published'], default: 'published', required: true },
+  publishedAt: { type: Date, required: true },
+}, { timestamps: true })
+
+const winnerDraftSchema = new Schema({
+  memberId: { type: Schema.Types.ObjectId, required: true },
+  name: { type: String, required: true, trim: true, maxlength: 120 },
+  monthNumber: { type: Number, required: true, min: 1 },
+}, { _id: false })
+
+const winnerCorrectionSchema = new Schema({
+  winnerId: { type: Schema.Types.ObjectId, required: true },
+  fromMemberId: { type: Schema.Types.ObjectId, required: true },
+  fromName: { type: String, required: true, trim: true, maxlength: 120 },
+  toMemberId: { type: Schema.Types.ObjectId, required: true },
+  toName: { type: String, required: true, trim: true, maxlength: 120 },
+  reason: { type: String, required: true, trim: true, maxlength: 500 },
+  correctedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+  correctedAt: { type: Date, required: true },
 }, { timestamps: true })
 
 const groupSchema = new Schema({
@@ -45,6 +74,9 @@ const groupSchema = new Schema({
   passwordLookup: { type: String, unique: true, sparse: true, select: false },
   passwordVersion: { type: Number, default: 1 },
   members: { type: [memberSchema], default: [] },
+  winnerDraft: { type: winnerDraftSchema, default: undefined },
+  winners: { type: [groupWinnerSchema], default: [] },
+  winnerCorrections: { type: [winnerCorrectionSchema], default: [] },
 }, { timestamps: true })
 
 const userSchema = new Schema({
@@ -177,6 +209,26 @@ function validGroupInput(body: Record<string, unknown>) {
     && (description === undefined || (typeof description === 'string' && description.length <= 2000))
 }
 
+function groupFieldsFromInput(body: Record<string, unknown>): {
+  name: string
+  amount: number
+  winningAmount: number
+  type: string
+  startDate: string
+  duration: number
+  description: string
+} {
+  return {
+    name: body.name as string,
+    amount: Number(body.amount),
+    winningAmount: Number(body.winningAmount),
+    type: body.type as string,
+    startDate: body.startDate as string,
+    duration: Number(body.duration),
+    description: (body.description as string | undefined) ?? '',
+  }
+}
+
 function groupDto(group: InstanceType<typeof Group>) {
   const start = new Date(`${group.startDate}T00:00:00.000Z`)
   const today = new Date()
@@ -184,6 +236,25 @@ function groupDto(group: InstanceType<typeof Group>) {
   const endMonth = Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + group.duration, 1)
   const currentMonth = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1)
   const status = currentMonth < startMonth ? 'Upcoming' : currentMonth >= endMonth ? 'Completed' : 'Active'
+  const monthNumber = currentGroupMonthNumber(group)
+  const winners = group.winners.map(winner => winnerDto(group, winner))
+  const currentWinner = [...group.winners].filter(winner => winner.monthNumber === monthNumber).sort((a,b)=>b.publishedAt.getTime()-a.publishedAt.getTime())[0]
+  const latestWinner = [...group.winners].sort((a,b)=>b.monthNumber-a.monthNumber || b.publishedAt.getTime()-a.publishedAt.getTime())[0]
+  const winnerCorrections = group.winnerCorrections.map(correction => ({
+    id: correction._id.toString(),
+    winnerId: correction.winnerId.toString(),
+    fromMemberId: correction.fromMemberId.toString(),
+    fromName: correction.fromName,
+    toMemberId: correction.toMemberId.toString(),
+    toName: correction.toName,
+    reason: correction.reason,
+    correctedBy: correction.correctedBy.toString(),
+    correctedAt: correction.correctedAt.toISOString(),
+  }))
+  const excludedMemberIds = [...new Set([
+    ...group.winners.map(winner => winner.memberId.toString()),
+    ...group.winnerCorrections.map(correction => correction.toMemberId.toString()),
+  ])]
   return {
     id: group.id,
     name: group.name,
@@ -192,6 +263,7 @@ function groupDto(group: InstanceType<typeof Group>) {
     type: group.type,
     startDate: group.startDate,
     duration: group.duration,
+    currentMonthNumber: monthNumber,
     description: group.description,
     status,
     groupPassword: decryptGroupPassword(group),
@@ -200,11 +272,54 @@ function groupDto(group: InstanceType<typeof Group>) {
       name: member.name,
       phone: member.phone,
       ranks: member.ranks,
+      sponsorMemberNames: member.sponsorMemberNames ?? [],
+      manualRank: member.manualRank ?? null,
     })),
+    winnerDraft: group.winnerDraft ? {
+      memberId: group.winnerDraft.memberId.toString(),
+      name: group.winnerDraft.name,
+      monthNumber: group.winnerDraft.monthNumber,
+    } : null,
+    winners,
+    winnerCorrections,
+    excludedMemberIds,
+    currentWinner: currentWinner ? winnerDto(group, currentWinner) : null,
+    latestWinner: latestWinner ? winnerDto(group, latestWinner) : null,
   }
 }
 
+function winnerDto(group: InstanceType<typeof Group>, winner: InstanceType<typeof Group>['winners'][number]) {
+  const correction = [...group.winnerCorrections]
+    .filter(item => item.winnerId.toString() === winner._id.toString())
+    .sort((a,b)=>a.correctedAt.getTime()-b.correctedAt.getTime())
+    .at(-1)
+  return {
+    id: winner._id.toString(),
+    memberId: correction?.toMemberId.toString() ?? winner.memberId.toString(),
+    name: correction?.toName ?? winner.name,
+    originalMemberId: winner.memberId.toString(),
+    originalName: winner.name,
+    corrected: Boolean(correction),
+    monthNumber: winner.monthNumber,
+    status: winner.status,
+    publishedAt: winner.publishedAt.toISOString(),
+  }
+}
+
+function currentGroupMonthNumber(group: InstanceType<typeof Group>) {
+  const start = new Date(`${group.startDate}T00:00:00.000Z`)
+  const now = new Date()
+  const elapsed = (now.getUTCFullYear() - start.getUTCFullYear()) * 12 + now.getUTCMonth() - start.getUTCMonth() + 1
+  return Math.max(1, Math.min(group.duration, elapsed))
+}
+
+function memberHasWon(group: InstanceType<typeof Group>, memberId: string) {
+  return group.winners.some(winner => winner.memberId.toString() === memberId)
+    || group.winnerCorrections.some(correction => correction.toMemberId.toString() === memberId)
+}
+
 function publicGroupDto(group: InstanceType<typeof Group>) {
+  const latestWinner = [...group.winners].sort((a,b)=>b.monthNumber-a.monthNumber || b.publishedAt.getTime()-a.publishedAt.getTime())[0]
   return {
     id: group.id,
     name: group.name,
@@ -216,6 +331,11 @@ function publicGroupDto(group: InstanceType<typeof Group>) {
     status: group.status,
     description: group.description,
     memberCount: group.members.length,
+    latestWinner: latestWinner ? {
+      name: winnerDto(group, latestWinner).name,
+      monthNumber: latestWinner.monthNumber,
+      publishedAt: latestWinner.publishedAt.toISOString(),
+    } : null,
   }
 }
 
@@ -305,9 +425,11 @@ app.get('/api/member/group', memberSession, async (_req, res) => {
   const session = res.locals.memberSession as { groupId: string; passwordVersion: number }
   const group = await Group.findById(session.groupId)
   if (!group || group.passwordVersion !== session.passwordVersion) return res.status(403).json({ error: 'Group password has changed; sign in again' })
+  const publishedWinner = [...group.winners].sort((a,b)=>b.monthNumber-a.monthNumber || b.publishedAt.getTime()-a.publishedAt.getTime())[0]
   return res.json({
     ...publicGroupDto(group),
-    members: group.members.map(item => ({ id: item._id.toString(), name: item.name, ranks: item.ranks })),
+    latestWinner: publishedWinner ? winnerDto(group, publishedWinner) : null,
+    members: group.members.map(item => ({ id: item._id.toString(), name: item.name, ranks: item.ranks, sponsorMemberNames: item.sponsorMemberNames ?? [], manualRank: item.manualRank ?? null })),
   })
 })
 
@@ -324,7 +446,11 @@ app.get('/api/member/session', async (req, res) => {
     return res.json({
       group: {
         ...publicGroupDto(group),
-        members: group.members.map(item => ({ id: item._id.toString(), name: item.name, ranks: item.ranks })),
+        latestWinner: (() => {
+          const publishedWinner = [...group.winners].sort((a,b)=>b.monthNumber-a.monthNumber || b.publishedAt.getTime()-a.publishedAt.getTime())[0]
+          return publishedWinner ? winnerDto(group, publishedWinner) : null
+        })(),
+        members: group.members.map(item => ({ id: item._id.toString(), name: item.name, ranks: item.ranks, sponsorMemberNames: item.sponsorMemberNames ?? [], manualRank: item.manualRank ?? null })),
       },
     })
   } catch {
@@ -333,6 +459,121 @@ app.get('/api/member/session', async (req, res) => {
 })
 
 app.use('/api', authenticate, requireAdmin)
+
+app.put('/api/groups/:id/winner-draft', async (req: AuthRequest, res) => {
+  const group = await ownedGroup(req, res)
+  if (!group) return
+  const memberId = typeof req.body.memberId === 'string' ? req.body.memberId : ''
+  if (!Types.ObjectId.isValid(memberId)) return res.status(400).json({ error: 'Select a valid group member' })
+  const member = group.members.id(memberId)
+  if (!member) return res.status(400).json({ error: 'Winner must belong to this group' })
+  if (memberHasWon(group, memberId)) {
+    return res.status(409).json({ error: 'This member has already won in this group' })
+  }
+  const monthNumber = currentGroupMonthNumber(group)
+  if (group.winners.some(winner => winner.monthNumber === monthNumber)) {
+    return res.status(409).json({ error: 'This month’s winner has already been published' })
+  }
+
+  const updated = await Group.findOneAndUpdate({
+    _id: group._id,
+    adminId: req.auth?.userId,
+    members: { $elemMatch: { _id: member._id } },
+    'winners.memberId': { $ne: member._id },
+    'winnerCorrections.toMemberId': { $ne: member._id },
+    'winners.monthNumber': { $ne: monthNumber },
+  }, {
+    $set: { winnerDraft: { memberId: member._id, name: member.name, monthNumber } },
+  }, { new: true, runValidators: true })
+    .select('+passwordIv +passwordAuthTag +passwordCiphertext +passwordLookup')
+
+  if (!updated) return res.status(409).json({ error: 'Winner eligibility changed. Refresh and choose an eligible member.' })
+  return res.json(groupDto(updated))
+})
+
+app.post('/api/groups/:id/winner-publish', async (req: AuthRequest, res) => {
+  const group = await ownedGroup(req, res)
+  if (!group) return
+  const draft = group.winnerDraft
+  if (!draft?.memberId) return res.status(400).json({ error: 'Select a winner before publishing' })
+  const memberId = draft.memberId.toString()
+  const member = group.members.id(memberId)
+  if (!member) return res.status(409).json({ error: 'The selected member is no longer in this group' })
+  const monthNumber = currentGroupMonthNumber(group)
+  if (draft.monthNumber !== monthNumber) return res.status(409).json({ error: 'This draft is for a different month. Choose the winner again.' })
+  if (memberHasWon(group, memberId)) {
+    return res.status(409).json({ error: 'This member has already won in this group' })
+  }
+  if (group.winners.some(winner => winner.monthNumber === monthNumber)) {
+    return res.status(409).json({ error: 'This month’s winner has already been published' })
+  }
+
+  const updated = await Group.findOneAndUpdate({
+    _id: group._id,
+    adminId: req.auth?.userId,
+    'winnerDraft.memberId': member._id,
+    'winnerDraft.monthNumber': monthNumber,
+    members: { $elemMatch: { _id: member._id } },
+    'winners.memberId': { $ne: member._id },
+    'winnerCorrections.toMemberId': { $ne: member._id },
+    'winners.monthNumber': { $ne: monthNumber },
+  }, {
+    $push: { winners: { memberId: member._id, name: member.name, monthNumber, status: 'published', publishedAt: new Date() } },
+    $unset: { winnerDraft: 1 },
+  }, { new: true, runValidators: true })
+    .select('+passwordIv +passwordAuthTag +passwordCiphertext +passwordLookup')
+
+  if (!updated) return res.status(409).json({ error: 'Winner was already published or is no longer eligible' })
+  return res.json(groupDto(updated))
+})
+
+app.post('/api/groups/:id/winner-correction', async (req: AuthRequest, res) => {
+  const group = await ownedGroup(req, res)
+  if (!group) return
+  const winnerId = typeof req.body.winnerId === 'string' ? req.body.winnerId : ''
+  const replacementMemberId = typeof req.body.replacementMemberId === 'string' ? req.body.replacementMemberId : ''
+  const reason = typeof req.body.reason === 'string' ? req.body.reason.trim() : ''
+  if (!Types.ObjectId.isValid(winnerId)) return res.status(400).json({ error: 'Select a published winner to correct' })
+  if (!Types.ObjectId.isValid(replacementMemberId)) return res.status(400).json({ error: 'Select a valid replacement member' })
+  if (reason.length < 5 || reason.length > 500) return res.status(400).json({ error: 'Enter a correction reason between 5 and 500 characters' })
+
+  const winner = group.winners.id(winnerId)
+  if (!winner) return res.status(404).json({ error: 'Published winner not found in this group' })
+  const replacement = group.members.id(replacementMemberId)
+  if (!replacement) return res.status(400).json({ error: 'Replacement must belong to this group' })
+  if (memberHasWon(group, replacementMemberId)) return res.status(409).json({ error: 'Replacement member has already won in this group' })
+
+  const previousCorrection = [...group.winnerCorrections]
+    .filter(item => item.winnerId.toString() === winner._id.toString())
+    .sort((a,b)=>a.correctedAt.getTime()-b.correctedAt.getTime())
+    .at(-1)
+  const fromMemberId = previousCorrection?.toMemberId ?? winner.memberId
+  const fromName = previousCorrection?.toName ?? winner.name
+  const correctedAt = new Date()
+  const updated = await Group.findOneAndUpdate({
+    _id: group._id,
+    adminId: req.auth?.userId,
+    'winners._id': winner._id,
+    members: { $elemMatch: { _id: replacement._id } },
+    'winners.memberId': { $ne: replacement._id },
+    'winnerCorrections.toMemberId': { $ne: replacement._id },
+  }, {
+    $push: { winnerCorrections: {
+      winnerId: winner._id,
+      fromMemberId,
+      fromName,
+      toMemberId: replacement._id,
+      toName: replacement.name,
+      reason,
+      correctedBy: req.auth?.userId,
+      correctedAt,
+    } },
+  }, { new: true, runValidators: true })
+    .select('+passwordIv +passwordAuthTag +passwordCiphertext +passwordLookup')
+
+  if (!updated) return res.status(409).json({ error: 'Winner history changed or replacement is no longer eligible. Refresh and try again.' })
+  return res.json(groupDto(updated))
+})
 
 app.post('/api/auth/change-password', async (req: AuthRequest, res) => {
   const currentPassword = typeof req.body.currentPassword === 'string' ? req.body.currentPassword : ''
@@ -362,7 +603,8 @@ app.get('/api/groups', async (req: AuthRequest, res) => {
 
 app.post('/api/groups', async (req: AuthRequest, res) => {
   if (!validGroupInput(req.body)) return res.status(400).json({ error: 'Check the group details and try again' })
-  const { groupPassword, ...groupFields } = req.body as Record<string, unknown> & { groupPassword: string }
+  const groupPassword = String(req.body.groupPassword)
+  const groupFields = groupFieldsFromInput(req.body)
   if (await matchesAdminPassword(groupPassword, req.auth?.userId)) {
     return res.status(400).json({ error: 'Group password must be different from the administrator password' })
   }
@@ -379,7 +621,8 @@ app.patch('/api/groups/:id', async (req: AuthRequest, res) => {
   if (!validGroupInput(req.body)) return res.status(400).json({ error: 'Check the group details and try again' })
   const group = await ownedGroup(req, res)
   if (!group) return
-  const { groupPassword, ...groupFields } = req.body as Record<string, unknown> & { groupPassword: string }
+  const groupPassword = String(req.body.groupPassword)
+  const groupFields = groupFieldsFromInput(req.body)
   if (await matchesAdminPassword(groupPassword, req.auth?.userId)) {
     return res.status(400).json({ error: 'Group password must be different from the administrator password' })
   }
@@ -406,8 +649,10 @@ app.post('/api/groups/:id/members', async (req: AuthRequest, res) => {
   if (!group) return
   const name = typeof req.body.name === 'string' ? req.body.name.trim() : ''
   const phone = typeof req.body.phone === 'string' ? req.body.phone.trim() : ''
-  if (!name || name.length > 120 || phone.length > 40) return res.status(400).json({ error: 'Enter a valid member name and phone number' })
-  group.members.push({ name, phone, ranks: [] })
+  const sponsorMemberNames = req.body.sponsorMemberNames ?? []
+  const manualRank = req.body.manualRank ?? null
+  if (!name || name.length > 120 || phone.length > 40 || !Array.isArray(sponsorMemberNames) || sponsorMemberNames.length > 200 || sponsorMemberNames.some((sponsor: unknown) => typeof sponsor !== 'string' || !sponsor.trim() || sponsor.trim().length > 120) || (manualRank !== null && (!Number.isInteger(manualRank) || manualRank < 1 || manualRank > 999999))) return res.status(400).json({ error: 'Enter valid member details, sponsor names, and an optional positive whole-number rank' })
+  group.members.push({ name, phone, ranks: [], sponsorMemberNames: sponsorMemberNames.map((sponsor: string) => sponsor.trim()), manualRank })
   await group.save()
   return res.status(201).json(groupDto(group))
 })
@@ -419,9 +664,13 @@ app.patch('/api/groups/:id/members/:memberId', async (req: AuthRequest, res) => 
   if (!member) return res.status(404).json({ error: 'Member not found' })
   const name = typeof req.body.name === 'string' ? req.body.name.trim() : ''
   const phone = typeof req.body.phone === 'string' ? req.body.phone.trim() : ''
-  if (!name || name.length > 120 || phone.length > 40) return res.status(400).json({ error: 'Enter a valid member name and phone number' })
+  const sponsorMemberNames = req.body.sponsorMemberNames ?? []
+  const manualRank = req.body.manualRank ?? null
+  if (!name || name.length > 120 || phone.length > 40 || !Array.isArray(sponsorMemberNames) || sponsorMemberNames.length > 200 || sponsorMemberNames.some((sponsor: unknown) => typeof sponsor !== 'string' || !sponsor.trim() || sponsor.trim().length > 120) || (manualRank !== null && (!Number.isInteger(manualRank) || manualRank < 1 || manualRank > 999999))) return res.status(400).json({ error: 'Enter valid member details, sponsor names, and an optional positive whole-number rank' })
   member.name = name
   member.phone = phone
+  member.sponsorMemberNames = sponsorMemberNames.map((sponsor: string) => sponsor.trim())
+  member.manualRank = manualRank
   await group.save()
   return res.json(groupDto(group))
 })
@@ -431,6 +680,7 @@ app.delete('/api/groups/:id/members/:memberId', async (req: AuthRequest, res) =>
   if (!group) return
   const member = group.members.id(routeParam(req, 'memberId'))
   if (!member) return res.status(404).json({ error: 'Member not found' })
+  if (group.winnerDraft?.memberId.toString() === member._id.toString()) group.winnerDraft = undefined
   member.deleteOne()
   await group.save()
   return res.json(groupDto(group))
