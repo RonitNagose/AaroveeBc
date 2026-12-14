@@ -346,6 +346,10 @@ function publicGroupDto(group: InstanceType<typeof Group>) {
     status: group.status,
     description: group.description,
     memberCount: group.members.length,
+    excludedMemberIds: [...new Set([
+      ...group.winners.map(winner => winner.memberId.toString()),
+      ...group.winnerCorrections.map(correction => correction.toMemberId.toString()),
+    ])],
     latestWinner: latestWinner ? {
       name: winnerDto(group, latestWinner).name,
       monthNumber: latestWinner.monthNumber,
