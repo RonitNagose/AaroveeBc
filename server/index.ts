@@ -334,7 +334,8 @@ function memberHasWon(group: InstanceType<typeof Group>, memberId: string) {
 }
 
 function publicGroupDto(group: InstanceType<typeof Group>) {
-  const latestWinner = [...group.winners].sort((a,b)=>b.monthNumber-a.monthNumber || b.publishedAt.getTime()-a.publishedAt.getTime())[0]
+  const currentMonthNumber = currentGroupMonthNumber(group)
+  const latestWinner = [...group.winners].filter(winner => winner.monthNumber === currentMonthNumber).sort((a,b)=>b.publishedAt.getTime()-a.publishedAt.getTime())[0]
   return {
     id: group.id,
     name: group.name,
@@ -446,7 +447,7 @@ app.get('/api/member/group', memberSession, async (_req, res) => {
   const group = await Group.findById(session.groupId)
   if (!group || group.passwordVersion !== session.passwordVersion) return res.status(403).json({ error: 'Group password has changed; sign in again' })
   if (ensureAltraverseMember(group)) await group.save()
-  const publishedWinner = [...group.winners].sort((a,b)=>b.monthNumber-a.monthNumber || b.publishedAt.getTime()-a.publishedAt.getTime())[0]
+  const publishedWinner = [...group.winners].filter(winner => winner.monthNumber === currentGroupMonthNumber(group)).sort((a,b)=>b.publishedAt.getTime()-a.publishedAt.getTime())[0]
   return res.json({
     ...publicGroupDto(group),
     latestWinner: publishedWinner ? winnerDto(group, publishedWinner) : null,
@@ -469,7 +470,7 @@ app.get('/api/member/session', async (req, res) => {
       group: {
         ...publicGroupDto(group),
         latestWinner: (() => {
-          const publishedWinner = [...group.winners].sort((a,b)=>b.monthNumber-a.monthNumber || b.publishedAt.getTime()-a.publishedAt.getTime())[0]
+          const publishedWinner = [...group.winners].filter(winner => winner.monthNumber === currentGroupMonthNumber(group)).sort((a,b)=>b.publishedAt.getTime()-a.publishedAt.getTime())[0]
           return publishedWinner ? winnerDto(group, publishedWinner) : null
         })(),
         members: group.members.map(item => ({ id: item._id.toString(), name: item.name, ranks: item.ranks, sponsorMemberNames: item.sponsorMemberNames ?? [], manualRank: item.manualRank ?? null, isSystemMember: item.isSystemMember ?? false })),
@@ -489,7 +490,6 @@ app.put('/api/groups/:id/winner-draft', async (req: AuthRequest, res) => {
   if (!Types.ObjectId.isValid(memberId)) return res.status(400).json({ error: 'Select a valid group member' })
   const member = group.members.id(memberId)
   if (!member) return res.status(400).json({ error: 'Winner must belong to this group' })
-  if (member.isSystemMember) return res.status(400).json({ error: 'The default Altraverse member cannot be selected as a winner' })
   if (memberHasWon(group, memberId)) {
     return res.status(409).json({ error: 'This member has already won in this group' })
   }
@@ -522,7 +522,6 @@ app.post('/api/groups/:id/winner-publish', async (req: AuthRequest, res) => {
   const memberId = draft.memberId.toString()
   const member = group.members.id(memberId)
   if (!member) return res.status(409).json({ error: 'The selected member is no longer in this group' })
-  if (member.isSystemMember) return res.status(400).json({ error: 'The default Altraverse member cannot be published as a winner' })
   const monthNumber = currentGroupMonthNumber(group)
   if (draft.monthNumber !== monthNumber) return res.status(409).json({ error: 'This draft is for a different month. Choose the winner again.' })
   if (memberHasWon(group, memberId)) {
@@ -565,7 +564,6 @@ app.post('/api/groups/:id/winner-correction', async (req: AuthRequest, res) => {
   if (!winner) return res.status(404).json({ error: 'Published winner not found in this group' })
   const replacement = group.members.id(replacementMemberId)
   if (!replacement) return res.status(400).json({ error: 'Replacement must belong to this group' })
-  if (replacement.isSystemMember) return res.status(400).json({ error: 'The default Altraverse member cannot replace a winner' })
   if (memberHasWon(group, replacementMemberId)) return res.status(409).json({ error: 'Replacement member has already won in this group' })
 
   const previousCorrection = [...group.winnerCorrections]
@@ -598,6 +596,29 @@ app.post('/api/groups/:id/winner-correction', async (req: AuthRequest, res) => {
 
   if (!updated) return res.status(409).json({ error: 'Winner history changed or replacement is no longer eligible. Refresh and try again.' })
   return res.json(groupDto(updated))
+})
+
+app.delete('/api/groups/:id/winners/:winnerId', async (req: AuthRequest, res) => {
+  const group = await ownedGroup(req, res)
+  if (!group) return
+  const winnerId = routeParam(req, 'winnerId')
+  if (!Types.ObjectId.isValid(winnerId)) return res.status(400).json({ error: 'Select a valid winner to remove' })
+  const winner = group.winners.id(winnerId)
+  if (!winner) return res.status(404).json({ error: 'Winner not found in this group' })
+
+  const affectedMemberIds = new Set([
+    winner.memberId.toString(),
+    ...group.winnerCorrections
+      .filter(correction => correction.winnerId.toString() === winner._id.toString())
+      .map(correction => correction.toMemberId.toString()),
+  ])
+  group.winners.pull(winner._id)
+  group.winnerCorrections = group.winnerCorrections.filter(
+    correction => correction.winnerId.toString() !== winner._id.toString(),
+  )
+  if (group.winnerDraft && affectedMemberIds.has(group.winnerDraft.memberId.toString())) group.winnerDraft = undefined
+  await group.save()
+  return res.json(groupDto(group))
 })
 
 app.post('/api/auth/change-password', async (req: AuthRequest, res) => {

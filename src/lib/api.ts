@@ -97,4 +97,6 @@ export const api = {
     request<BCGroup>(`/groups/${groupId}/winner-publish`, { method: 'POST' }),
   correctWinner: (groupId: string, data: { winnerId: string; replacementMemberId: string; reason: string }) =>
     request<BCGroup>(`/groups/${groupId}/winner-correction`, { method: 'POST', body: JSON.stringify(data) }),
+  deleteWinner: (groupId: string, winnerId: string) =>
+    request<BCGroup>(`/groups/${groupId}/winners/${winnerId}`, { method: 'DELETE' }),
 }
