@@ -612,10 +612,11 @@ app.delete('/api/groups/:id/winners/:winnerId', async (req: AuthRequest, res) =>
       .filter(correction => correction.winnerId.toString() === winner._id.toString())
       .map(correction => correction.toMemberId.toString()),
   ])
-  group.winners.pull(winner._id)
-  group.winnerCorrections = group.winnerCorrections.filter(
-    correction => correction.winnerId.toString() !== winner._id.toString(),
+  const correctionsToRemove = group.winnerCorrections.filter(
+    correction => correction.winnerId.toString() === winner._id.toString(),
   )
+  group.winners.pull(winner._id)
+  for (const correction of correctionsToRemove) group.winnerCorrections.pull(correction._id)
   if (group.winnerDraft && affectedMemberIds.has(group.winnerDraft.memberId.toString())) group.winnerDraft = undefined
   await group.save()
   return res.json(groupDto(group))
