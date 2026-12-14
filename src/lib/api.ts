@@ -5,6 +5,7 @@ export type Member = {
   sponsorMemberNames: string[]
   manualRank?: number | null
   phone?: string
+  isSystemMember?: boolean
 }
 export type BCGroup = {
   id: string
@@ -82,9 +83,9 @@ export const api = {
   updateGroup: (id: string, data: Omit<BCGroup, 'id' | 'status' | 'members'>) =>
     request<BCGroup>(`/groups/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
   deleteGroup: (id: string) => request<void>(`/groups/${id}`, { method: 'DELETE' }),
-  createMember: (groupId: string, data: { name: string; phone: string; sponsorMemberNames: string[]; manualRank: number | null }) =>
+  createMember: (groupId: string, data: { name: string; phone: string; sponsorMemberId: string; manualRank: number | null }) =>
     request<BCGroup>(`/groups/${groupId}/members`, { method: 'POST', body: JSON.stringify(data) }),
-  updateMember: (groupId: string, memberId: string, data: { name: string; phone: string; sponsorMemberNames: string[]; manualRank: number | null }) =>
+  updateMember: (groupId: string, memberId: string, data: { name: string; phone: string; sponsorMemberId: string; manualRank: number | null }) =>
     request<BCGroup>(`/groups/${groupId}/members/${memberId}`, { method: 'PATCH', body: JSON.stringify(data) }),
   deleteMember: (groupId: string, memberId: string) =>
     request<BCGroup>(`/groups/${groupId}/members/${memberId}`, { method: 'DELETE' }),

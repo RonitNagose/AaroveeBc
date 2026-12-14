@@ -4,9 +4,10 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "concurrently \"npm run api\" \"npm run dev:web\"",
+    "dev:web": "vite",
     "api": "tsx watch server/index.ts",
-    "dev:all": "concurrently \"npm run api\" \"npm run dev\"",
+    "dev:all": "npm run dev",
     "build": "tsc -b && vite build && npm run build:api",
     "build:api": "tsc -p tsconfig.server.json",
     "start": "node dist-server/server/index.js",

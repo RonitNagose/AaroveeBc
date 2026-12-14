@@ -29,6 +29,7 @@ const memberSchema = new Schema({
   ranks: { type: [Number], default: [] },
   sponsorMemberNames: { type: [{ type: String, trim: true, maxlength: 120 }], default: [] },
   manualRank: { type: Number, min: 1, max: 999999, default: null, validate: (rank: number | null) => rank === null || Number.isInteger(rank) },
+  isSystemMember: { type: Boolean, default: false },
   // Retained for compatibility with data written by the earlier sponsor-count version.
   sponsorMembers: { type: Number, min: 0, default: 0, validate: Number.isInteger },
 }, { timestamps: true })
@@ -274,6 +275,7 @@ function groupDto(group: InstanceType<typeof Group>) {
       ranks: member.ranks,
       sponsorMemberNames: member.sponsorMemberNames ?? [],
       manualRank: member.manualRank ?? null,
+      isSystemMember: member.isSystemMember ?? false,
     })),
     winnerDraft: group.winnerDraft ? {
       memberId: group.winnerDraft.memberId.toString(),
@@ -286,6 +288,19 @@ function groupDto(group: InstanceType<typeof Group>) {
     currentWinner: currentWinner ? winnerDto(group, currentWinner) : null,
     latestWinner: latestWinner ? winnerDto(group, latestWinner) : null,
   }
+}
+
+function ensureAltraverseMember(group: InstanceType<typeof Group>) {
+  let member = group.members.find(item => item.isSystemMember || item.name.toLocaleLowerCase() === 'altraverse')
+  if (!member) {
+    group.members.unshift({ name: 'Altraverse', phone: '', ranks: [], sponsorMemberNames: [], manualRank: 1, isSystemMember: true })
+    return true
+  }
+  const changed = !member.isSystemMember || member.name !== 'Altraverse' || member.manualRank !== 1
+  member.name = 'Altraverse'
+  member.isSystemMember = true
+  member.manualRank = 1
+  return changed
 }
 
 function winnerDto(group: InstanceType<typeof Group>, winner: InstanceType<typeof Group>['winners'][number]) {
@@ -348,6 +363,7 @@ async function ownedGroup(req: AuthRequest, res: Response) {
   const group = await Group.findOne({ _id: id, adminId: req.auth?.userId })
     .select('+passwordIv +passwordAuthTag +passwordCiphertext +passwordLookup')
   if (!group) res.status(404).json({ error: 'Group not found' })
+  else if (ensureAltraverseMember(group)) await group.save()
   return group
 }
 
@@ -425,11 +441,12 @@ app.get('/api/member/group', memberSession, async (_req, res) => {
   const session = res.locals.memberSession as { groupId: string; passwordVersion: number }
   const group = await Group.findById(session.groupId)
   if (!group || group.passwordVersion !== session.passwordVersion) return res.status(403).json({ error: 'Group password has changed; sign in again' })
+  if (ensureAltraverseMember(group)) await group.save()
   const publishedWinner = [...group.winners].sort((a,b)=>b.monthNumber-a.monthNumber || b.publishedAt.getTime()-a.publishedAt.getTime())[0]
   return res.json({
     ...publicGroupDto(group),
     latestWinner: publishedWinner ? winnerDto(group, publishedWinner) : null,
-    members: group.members.map(item => ({ id: item._id.toString(), name: item.name, ranks: item.ranks, sponsorMemberNames: item.sponsorMemberNames ?? [], manualRank: item.manualRank ?? null })),
+    members: group.members.map(item => ({ id: item._id.toString(), name: item.name, ranks: item.ranks, sponsorMemberNames: item.sponsorMemberNames ?? [], manualRank: item.manualRank ?? null, isSystemMember: item.isSystemMember ?? false })),
   })
 })
 
@@ -443,6 +460,7 @@ app.get('/api/member/session', async (req, res) => {
     }
     const group = await Group.findById(payload.groupId)
     if (!group || group.passwordVersion !== payload.passwordVersion) return res.json({ group: null })
+    if (ensureAltraverseMember(group)) await group.save()
     return res.json({
       group: {
         ...publicGroupDto(group),
@@ -450,7 +468,7 @@ app.get('/api/member/session', async (req, res) => {
           const publishedWinner = [...group.winners].sort((a,b)=>b.monthNumber-a.monthNumber || b.publishedAt.getTime()-a.publishedAt.getTime())[0]
           return publishedWinner ? winnerDto(group, publishedWinner) : null
         })(),
-        members: group.members.map(item => ({ id: item._id.toString(), name: item.name, ranks: item.ranks, sponsorMemberNames: item.sponsorMemberNames ?? [], manualRank: item.manualRank ?? null })),
+        members: group.members.map(item => ({ id: item._id.toString(), name: item.name, ranks: item.ranks, sponsorMemberNames: item.sponsorMemberNames ?? [], manualRank: item.manualRank ?? null, isSystemMember: item.isSystemMember ?? false })),
       },
     })
   } catch {
@@ -467,6 +485,7 @@ app.put('/api/groups/:id/winner-draft', async (req: AuthRequest, res) => {
   if (!Types.ObjectId.isValid(memberId)) return res.status(400).json({ error: 'Select a valid group member' })
   const member = group.members.id(memberId)
   if (!member) return res.status(400).json({ error: 'Winner must belong to this group' })
+  if (member.isSystemMember) return res.status(400).json({ error: 'The default Altraverse member cannot be selected as a winner' })
   if (memberHasWon(group, memberId)) {
     return res.status(409).json({ error: 'This member has already won in this group' })
   }
@@ -499,6 +518,7 @@ app.post('/api/groups/:id/winner-publish', async (req: AuthRequest, res) => {
   const memberId = draft.memberId.toString()
   const member = group.members.id(memberId)
   if (!member) return res.status(409).json({ error: 'The selected member is no longer in this group' })
+  if (member.isSystemMember) return res.status(400).json({ error: 'The default Altraverse member cannot be published as a winner' })
   const monthNumber = currentGroupMonthNumber(group)
   if (draft.monthNumber !== monthNumber) return res.status(409).json({ error: 'This draft is for a different month. Choose the winner again.' })
   if (memberHasWon(group, memberId)) {
@@ -541,6 +561,7 @@ app.post('/api/groups/:id/winner-correction', async (req: AuthRequest, res) => {
   if (!winner) return res.status(404).json({ error: 'Published winner not found in this group' })
   const replacement = group.members.id(replacementMemberId)
   if (!replacement) return res.status(400).json({ error: 'Replacement must belong to this group' })
+  if (replacement.isSystemMember) return res.status(400).json({ error: 'The default Altraverse member cannot replace a winner' })
   if (memberHasWon(group, replacementMemberId)) return res.status(409).json({ error: 'Replacement member has already won in this group' })
 
   const previousCorrection = [...group.winnerCorrections]
@@ -598,6 +619,7 @@ app.get('/api/groups', async (req: AuthRequest, res) => {
   const groups = await Group.find({ adminId: req.auth?.userId })
     .select('+passwordIv +passwordAuthTag +passwordCiphertext')
     .sort({ createdAt: -1 })
+  for (const group of groups) if (ensureAltraverseMember(group)) await group.save()
   return res.json(groups.map(groupDto))
 })
 
@@ -613,6 +635,7 @@ app.post('/api/groups', async (req: AuthRequest, res) => {
     adminId: req.auth?.userId,
     passwordLookup: groupPasswordLookup(groupPassword),
     ...encryptGroupPassword(groupPassword),
+    members: [{ name: 'Altraverse', phone: '', ranks: [], sponsorMemberNames: [], manualRank: 1, isSystemMember: true }],
   })
   return res.status(201).json(groupDto(group))
 })
@@ -649,10 +672,13 @@ app.post('/api/groups/:id/members', async (req: AuthRequest, res) => {
   if (!group) return
   const name = typeof req.body.name === 'string' ? req.body.name.trim() : ''
   const phone = typeof req.body.phone === 'string' ? req.body.phone.trim() : ''
-  const sponsorMemberNames = req.body.sponsorMemberNames ?? []
+  const sponsorMemberId = typeof req.body.sponsorMemberId === 'string' ? req.body.sponsorMemberId : ''
   const manualRank = req.body.manualRank ?? null
-  if (!name || name.length > 120 || phone.length > 40 || !Array.isArray(sponsorMemberNames) || sponsorMemberNames.length > 200 || sponsorMemberNames.some((sponsor: unknown) => typeof sponsor !== 'string' || !sponsor.trim() || sponsor.trim().length > 120) || (manualRank !== null && (!Number.isInteger(manualRank) || manualRank < 1 || manualRank > 999999))) return res.status(400).json({ error: 'Enter valid member details, sponsor names, and an optional positive whole-number rank' })
-  group.members.push({ name, phone, ranks: [], sponsorMemberNames: sponsorMemberNames.map((sponsor: string) => sponsor.trim()), manualRank })
+  const sponsor = sponsorMemberId ? group.members.id(sponsorMemberId) : null
+  if (name.toLocaleLowerCase() === 'altraverse') return res.status(409).json({ error: 'Altraverse is reserved as the default group member' })
+  if (!name || name.length > 120 || phone.length > 40 || (sponsorMemberId && !sponsor) || (manualRank !== null && (!Number.isInteger(manualRank) || manualRank < 1 || manualRank > 999999))) return res.status(400).json({ error: 'Enter valid member details, a valid Referred By member, and an optional positive whole-number rank' })
+  group.members.push({ name, phone, ranks: [], sponsorMemberNames: [], manualRank })
+  if (sponsor && !sponsor.sponsorMemberNames.some(sponsoredName => sponsoredName.toLocaleLowerCase() === name.toLocaleLowerCase())) sponsor.sponsorMemberNames.push(name)
   await group.save()
   return res.status(201).json(groupDto(group))
 })
@@ -662,15 +688,27 @@ app.patch('/api/groups/:id/members/:memberId', async (req: AuthRequest, res) => 
   if (!group) return
   const member = group.members.id(routeParam(req, 'memberId'))
   if (!member) return res.status(404).json({ error: 'Member not found' })
+  if (member.isSystemMember) {
+    const phone = typeof req.body.phone === 'string' ? req.body.phone.trim() : ''
+    if (phone.length > 40) return res.status(400).json({ error: 'Enter a valid phone number' })
+    member.name = 'Altraverse'
+    member.phone = phone
+    member.manualRank = 1
+    await group.save()
+    return res.json(groupDto(group))
+  }
   const name = typeof req.body.name === 'string' ? req.body.name.trim() : ''
   const phone = typeof req.body.phone === 'string' ? req.body.phone.trim() : ''
-  const sponsorMemberNames = req.body.sponsorMemberNames ?? []
+  const sponsorMemberId = typeof req.body.sponsorMemberId === 'string' ? req.body.sponsorMemberId : ''
   const manualRank = req.body.manualRank ?? null
-  if (!name || name.length > 120 || phone.length > 40 || !Array.isArray(sponsorMemberNames) || sponsorMemberNames.length > 200 || sponsorMemberNames.some((sponsor: unknown) => typeof sponsor !== 'string' || !sponsor.trim() || sponsor.trim().length > 120) || (manualRank !== null && (!Number.isInteger(manualRank) || manualRank < 1 || manualRank > 999999))) return res.status(400).json({ error: 'Enter valid member details, sponsor names, and an optional positive whole-number rank' })
+  const sponsor = sponsorMemberId ? group.members.id(sponsorMemberId) : null
+  if (!name || name.toLocaleLowerCase() === 'altraverse' || name.length > 120 || phone.length > 40 || sponsorMemberId === member._id.toString() || (sponsorMemberId && !sponsor) || (manualRank !== null && (!Number.isInteger(manualRank) || manualRank < 1 || manualRank > 999999))) return res.status(400).json({ error: 'Enter valid member details, a valid Referred By member, and an optional positive whole-number rank' })
+  const previousName = member.name
+  for (const item of group.members) item.sponsorMemberNames = item.sponsorMemberNames.filter(sponsoredName => sponsoredName.toLocaleLowerCase() !== previousName.toLocaleLowerCase())
   member.name = name
   member.phone = phone
-  member.sponsorMemberNames = sponsorMemberNames.map((sponsor: string) => sponsor.trim())
   member.manualRank = manualRank
+  if (sponsor && !sponsor.sponsorMemberNames.some(sponsoredName => sponsoredName.toLocaleLowerCase() === name.toLocaleLowerCase())) sponsor.sponsorMemberNames.push(name)
   await group.save()
   return res.json(groupDto(group))
 })
@@ -680,7 +718,10 @@ app.delete('/api/groups/:id/members/:memberId', async (req: AuthRequest, res) =>
   if (!group) return
   const member = group.members.id(routeParam(req, 'memberId'))
   if (!member) return res.status(404).json({ error: 'Member not found' })
+  if (member.isSystemMember) return res.status(403).json({ error: 'The default Altraverse member cannot be removed' })
   if (group.winnerDraft?.memberId.toString() === member._id.toString()) group.winnerDraft = undefined
+  const removedName = member.name.toLocaleLowerCase()
+  for (const item of group.members) item.sponsorMemberNames = item.sponsorMemberNames.filter(sponsoredName => sponsoredName.toLocaleLowerCase() !== removedName)
   member.deleteOne()
   await group.save()
   return res.json(groupDto(group))
@@ -692,6 +733,7 @@ app.put('/api/groups/:id/members/:memberId/ranks', async (req: AuthRequest, res)
   const member = group.members.id(routeParam(req, 'memberId'))
   const ranks: unknown = req.body.ranks
   if (!member) return res.status(404).json({ error: 'Member not found' })
+  if (member.isSystemMember) return res.status(403).json({ error: 'The default Altraverse member rank is fixed at 1' })
   if (!Array.isArray(ranks) || ranks.some(rank => !Number.isInteger(rank) || rank < 1 || rank > 120)) {
     return res.status(400).json({ error: 'Ranks must be whole numbers from 1 to 120' })
   }

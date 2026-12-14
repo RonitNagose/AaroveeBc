@@ -5,7 +5,7 @@
 1. Copy `.env.example` to `.env`. Fill in the MongoDB Atlas URI, a random `JWT_SECRET` of at least 32 characters, a base64-encoded 32-byte `GROUP_PASSWORD_ENCRYPTION_KEY` (for example, generate one with `openssl rand -base64 32`), and the initial administrator name, email, and password.
 2. In Atlas, create a database user with only the permissions the app needs and allow network access only from the machine or hosting provider running the API.
 3. Keep `.env` private. Never expose the MongoDB URI, JWT secret, group-password encryption key, or admin password in source control or a `VITE_` variable. Back up the encryption key securely: losing it prevents decrypting group passwords.
-4. Run `npm run dev:all`. Vite runs the frontend and proxies `/api` requests to the Express API.
+4. Run `npm run dev`. This starts both Vite and the Express API; Vite proxies `/api` requests to the API. `npm run dev:web` starts only the frontend when you need it separately.
 
 The API creates the configured initial administrator on first successful database connection. There is no public admin registration. Login sessions are stored in HttpOnly, SameSite cookies; HTTPS is required in production.
 
