@@ -250,7 +250,7 @@ function SponsorMembersInput({initialSponsorId,members,currentMemberId}:{initial
 function sortMembersBySponsorCount(members:Member[]) {
   return [...members].sort((a,b)=>{
     const rankDifference=(memberRank(members,a)??Infinity)-(memberRank(members,b)??Infinity)
-    return rankDifference||((b.sponsorMemberNames?.length??0)-(a.sponsorMemberNames?.length??0))||a.name.localeCompare(b.name)
+    return rankDifference||((b.sponsorMemberNames?.length??0)-(a.sponsorMemberNames?.length??0))
   })
 }
 
