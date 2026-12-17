@@ -49,12 +49,13 @@ const winnerDraftSchema = new Schema({
 }, { _id: false })
 
 const winnerSpinSchema = new Schema({
+  spinId: { type: String, required: true },
   memberId: { type: Schema.Types.ObjectId, required: true },
   name: { type: String, required: true, trim: true, maxlength: 120 },
   monthNumber: { type: Number, required: true, min: 1 },
   startedAt: { type: Date, required: true },
   durationMs: { type: Number, required: true, min: 1000, max: 30000 },
-})
+}, { _id: false })
 
 const winnerCorrectionSchema = new Schema({
   winnerId: { type: Schema.Types.ObjectId, required: true },
@@ -294,7 +295,7 @@ function groupDto(group: InstanceType<typeof Group>) {
       monthNumber: group.winnerDraft.monthNumber,
     } : null,
     activeWinnerSpin: group.activeWinnerSpin ? {
-      id: group.activeWinnerSpin._id.toString(),
+      id: group.activeWinnerSpin.spinId,
       memberId: group.activeWinnerSpin.memberId.toString(),
       monthNumber: group.activeWinnerSpin.monthNumber,
       startedAt: group.activeWinnerSpin.startedAt.toISOString(),
@@ -356,7 +357,7 @@ async function finishWinnerSpin(group: InstanceType<typeof Group>) {
   if (!spin || Date.now() < spin.startedAt.getTime() + spin.durationMs) return group
   const updated = await Group.findOneAndUpdate({
     _id: group._id,
-    'activeWinnerSpin._id': spin._id,
+    'activeWinnerSpin.spinId': spin.spinId,
     'winners.monthNumber': { $ne: spin.monthNumber },
   }, {
     $push: { winners: { memberId: spin.memberId, name: spin.name, monthNumber: spin.monthNumber, status: 'published', publishedAt: new Date() } },
@@ -382,7 +383,7 @@ function publicGroupDto(group: InstanceType<typeof Group>) {
     description: group.description,
     rules: Array.isArray(group.rules) ? group.rules : (group.rules ? String(group.rules).split('\n').filter(Boolean) : []),
     activeWinnerSpin: group.activeWinnerSpin ? {
-      id: group.activeWinnerSpin._id.toString(),
+      id: group.activeWinnerSpin.spinId,
       memberId: group.activeWinnerSpin.memberId.toString(),
       monthNumber: group.activeWinnerSpin.monthNumber,
       startedAt: group.activeWinnerSpin.startedAt.toISOString(),
@@ -571,7 +572,7 @@ app.post('/api/groups/:id/winner-spin', async (req: AuthRequest, res) => {
   if (draft.monthNumber !== monthNumber) return res.status(409).json({ error: 'This draft is for a different month. Choose the winner again.' })
   if (memberHasWon(group, memberId)) return res.status(409).json({ error: 'This member has already won in this group' })
   if (group.winners.some(winner => winner.monthNumber === monthNumber)) return res.status(409).json({ error: 'This month’s winner has already been published' })
-  group.activeWinnerSpin = { memberId: member._id, name: member.name, monthNumber, startedAt: new Date(), durationMs: 10000 }
+  group.activeWinnerSpin = { spinId: randomBytes(12).toString('hex'), memberId: member._id, name: member.name, monthNumber, startedAt: new Date(), durationMs: 10000 }
   await group.save()
   return res.json(groupDto(group))
 })
