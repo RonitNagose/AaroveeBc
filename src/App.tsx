@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import {
-  Bell, CalendarDays, Check, ChevronRight, ClipboardList, Edit3, Eye, EyeOff,
-  ExternalLink, LayoutDashboard, LockKeyhole, Menu, Plus, Search, Trophy,
+  CalendarDays, Check, ChevronRight, ClipboardList, Edit3, Eye, EyeOff,
+  ExternalLink, KeyRound, LayoutDashboard, LockKeyhole, LogOut, Menu, Plus, Search, Trophy,
   Trash2, UserRoundPlus, Users, X
 } from 'lucide-react'
 import { api, type AdminUser, type BCGroup, type Member } from './lib/api'
@@ -142,16 +142,16 @@ export default function App() {
             <div className="flex h-20 items-center px-6"><div className="mr-3 flex h-9 w-9 items-center justify-center rounded-xl bg-[#5d5fef] font-bold">BC</div><div><div className="font-semibold">Altraverse BC Service</div><div className="text-[11px] text-slate-400">Committee workspace</div></div><button className="ml-auto lg:hidden" onClick={()=>setMobileNav(false)}><X size={20}/></button></div>
             <nav className="mt-5 px-3">
               <button onClick={()=>setView('dashboard')} className="mb-1 flex h-11 w-full items-center rounded-lg bg-[#242d42] px-3 text-sm"><LayoutDashboard size={18} className="mr-3"/>Dashboard</button>
-              <button onClick={()=>setView('dashboard')} className="mb-1 flex h-11 w-full items-center rounded-lg px-3 text-sm text-slate-400 hover:bg-[#1a2336] hover:text-white"><Users size={18} className="mr-3"/>My BC Groups</button>
+              <button onClick={()=>setModal('password')} className="mb-1 flex h-11 w-full items-center rounded-lg px-3 text-sm text-slate-400 hover:bg-[#1a2336] hover:text-white"><KeyRound size={18} className="mr-3"/>Password</button>
             </nav>
             <div className="absolute bottom-5 left-3 right-3"><div className="mb-3 rounded-xl border border-white/10 bg-white/[0.04] p-3"><div className="mb-2 text-xs text-slate-400">Admin workspace</div><button onClick={()=>groups[0]&&openMemberView(groups[0].id)} className="flex w-full items-center text-sm text-slate-200">Preview member view<ExternalLink size={14} className="ml-auto"/></button></div>
-              <div className="flex items-center px-2"><div className="flex h-9 w-9 items-center justify-center rounded-full bg-[#f1b76b] text-xs font-bold text-[#5c3a11]">{(admin?.name||'Administrator').split(' ').map(x=>x[0]).slice(0,2).join('')}</div><div className="ml-3 min-w-0 flex-1"><div className="truncate text-sm">{admin?.name||'Administrator'}</div><div className="text-xs text-slate-400">Administrator</div></div><div className="ml-auto flex flex-col items-end gap-1"><button onClick={()=>setModal('password')} className="text-xs text-slate-400 hover:text-white">Password</button><button onClick={signOut} className="text-xs text-slate-400 hover:text-white">Sign out</button></div></div>
+              <div className="flex items-center px-2"><div className="flex h-9 w-9 items-center justify-center rounded-full bg-[#f1b76b] text-xs font-bold text-[#5c3a11]">{(admin?.name||'Administrator').split(' ').map(x=>x[0]).slice(0,2).join('')}</div><div className="ml-3 min-w-0 flex-1"><div className="truncate text-sm">{admin?.name||'Administrator'}</div><div className="text-xs text-slate-400">Administrator</div></div></div>
             </div>
           </aside>
           <main className="lg:ml-[248px]">
             <header className="flex h-20 items-center border-b border-[#e8ecf3] bg-white px-5 lg:px-8"><button className="mr-3 lg:hidden" onClick={()=>setMobileNav(true)}><Menu size={22}/></button>
               <div className="relative hidden max-w-[360px] flex-1 sm:block"><Search size={17} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#9ba5b7]"/><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search groups or members..." className="h-10 w-full rounded-lg border border-[#e3e7ef] bg-[#fafbfc] pl-10 pr-4 text-sm outline-none focus:border-[#7779ef]"/></div>
-              <div className="ml-auto flex items-center gap-3"><button className="relative flex h-10 w-10 items-center justify-center rounded-lg border border-[#e7eaf0]"><Bell size={18}/><span className="absolute right-2 top-2 h-1.5 w-1.5 rounded-full bg-[#ef6a6a]"/></button><button onClick={()=>setModal('create')} className="flex h-10 items-center rounded-lg bg-[#6264df] px-4 text-sm font-semibold text-white shadow-sm"><Plus size={17} className="mr-2"/>Create New Group</button></div>
+              <div className="ml-auto flex items-center gap-3"><button onClick={signOut} aria-label="Sign out" title="Sign out" className="flex h-10 w-10 items-center justify-center rounded-lg border border-red-100 text-red-600 hover:bg-red-50"><LogOut size={18}/></button><button onClick={()=>setModal('create')} className="flex h-10 items-center rounded-lg bg-[#6264df] px-4 text-sm font-semibold text-white shadow-sm"><Plus size={17} className="mr-2"/>Create New Group</button></div>
             </header>
 
       {view==='dashboard' && (
