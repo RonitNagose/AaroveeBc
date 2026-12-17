@@ -16,6 +16,7 @@ export type BCGroup = {
   startDate: string
   duration: number
   description: string
+  rules: string[]
   groupPassword: string
   status: 'Active' | 'Upcoming' | 'Completed'
   members: Member[]
@@ -82,6 +83,8 @@ export const api = {
     request<BCGroup>('/groups', { method: 'POST', body: JSON.stringify(data) }),
   updateGroup: (id: string, data: Omit<BCGroup, 'id' | 'status' | 'members'>) =>
     request<BCGroup>(`/groups/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
+  updateGroupRules: (id: string, rules: string[]) =>
+    request<BCGroup>(`/groups/${id}/rules`, { method: 'PUT', body: JSON.stringify({ rules }) }),
   deleteGroup: (id: string) => request<void>(`/groups/${id}`, { method: 'DELETE' }),
   createMember: (groupId: string, data: { name: string; phone: string; sponsorMemberId: string; manualRank: number | null }) =>
     request<BCGroup>(`/groups/${groupId}/members`, { method: 'POST', body: JSON.stringify(data) }),

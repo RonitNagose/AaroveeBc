@@ -68,6 +68,7 @@ const groupSchema = new Schema({
   startDate: { type: String, required: true },
   duration: { type: Number, required: true, min: 1, max: 120 },
   description: { type: String, trim: true, maxlength: 2000, default: '' },
+  rules: { type: [{ type: String, trim: true, maxlength: 1000 }], default: [] },
   status: { type: String, enum: ['Active', 'Upcoming', 'Completed'], default: 'Upcoming' },
   passwordIv: { type: String, select: false },
   passwordAuthTag: { type: String, select: false },
@@ -266,6 +267,7 @@ function groupDto(group: InstanceType<typeof Group>) {
     duration: group.duration,
     currentMonthNumber: monthNumber,
     description: group.description,
+    rules: Array.isArray(group.rules) ? group.rules : (group.rules ? String(group.rules).split('\n').filter(Boolean) : []),
     status,
     groupPassword: decryptGroupPassword(group),
     members: group.members.map(member => ({
@@ -346,6 +348,7 @@ function publicGroupDto(group: InstanceType<typeof Group>) {
     duration: group.duration,
     status: group.status,
     description: group.description,
+    rules: Array.isArray(group.rules) ? group.rules : (group.rules ? String(group.rules).split('\n').filter(Boolean) : []),
     memberCount: group.members.length,
     excludedMemberIds: [...new Set([
       ...group.winners.map(winner => winner.memberId.toString()),
@@ -691,6 +694,17 @@ app.delete('/api/groups/:id', async (req: AuthRequest, res) => {
   if (!group) return
   await group.deleteOne()
   return res.status(204).end()
+})
+
+app.put('/api/groups/:id/rules', async (req: AuthRequest, res) => {
+  const group = await ownedGroup(req, res)
+  if (!group) return
+  if (!Array.isArray(req.body.rules) || req.body.rules.length > 100 || req.body.rules.some((rule: unknown) => typeof rule !== 'string' || rule.trim().length > 1000)) {
+    return res.status(400).json({ error: 'Add up to 100 rules, each up to 1,000 characters' })
+  }
+  group.rules = req.body.rules.map((rule: string) => rule.trim()).filter(Boolean)
+  await group.save()
+  return res.json(groupDto(group))
 })
 
 app.post('/api/groups/:id/members', async (req: AuthRequest, res) => {
