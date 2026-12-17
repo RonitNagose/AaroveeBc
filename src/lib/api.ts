@@ -22,6 +22,7 @@ export type BCGroup = {
   members: Member[]
   currentMonthNumber?: number
   winnerDraft?: { memberId: string; name: string; monthNumber: number } | null
+  activeWinnerSpin?: WinnerSpin | null
   winners?: GroupWinner[]
   currentWinner?: GroupWinner | null
   latestWinner?: (Pick<GroupWinner, 'name' | 'monthNumber' | 'publishedAt'> & Partial<Pick<GroupWinner, 'id' | 'memberId'>>) | null
@@ -31,6 +32,7 @@ export type BCGroup = {
 
 export type GroupWinner = { id: string; memberId: string; name: string; originalMemberId: string; originalName: string; corrected: boolean; monthNumber: number; status: 'published'; publishedAt: string }
 export type WinnerCorrection = { id: string; winnerId: string; fromMemberId: string; fromName: string; toMemberId: string; toName: string; reason: string; correctedBy: string; correctedAt: string }
+export type WinnerSpin = { id: string; memberId: string; monthNumber: number; startedAt: string; durationMs: number }
 
 export type AdminUser = { id: string; name: string; email: string; role: 'admin' }
 
@@ -98,6 +100,8 @@ export const api = {
     request<BCGroup>(`/groups/${groupId}/winner-draft`, { method: 'PUT', body: JSON.stringify({ memberId }) }),
   publishWinner: (groupId: string) =>
     request<BCGroup>(`/groups/${groupId}/winner-publish`, { method: 'POST' }),
+  startWinnerSpin: (groupId: string) =>
+    request<BCGroup>(`/groups/${groupId}/winner-spin`, { method: 'POST' }),
   correctWinner: (groupId: string, data: { winnerId: string; replacementMemberId: string; reason: string }) =>
     request<BCGroup>(`/groups/${groupId}/winner-correction`, { method: 'POST', body: JSON.stringify(data) }),
   deleteWinner: (groupId: string, winnerId: string) =>

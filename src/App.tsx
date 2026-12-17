@@ -1,10 +1,60 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   CalendarDays, Check, ChevronRight, ClipboardList, Edit3, Eye, EyeOff,
   ExternalLink, KeyRound, LayoutDashboard, LockKeyhole, LogOut, Menu, Plus, Search, Trophy,
   Trash2, UserRoundPlus, Users, X
 } from 'lucide-react'
 import { api, type AdminUser, type BCGroup, type Member } from './lib/api'
+
+let wheelAudioContext:AudioContext|null=null
+function unlockWheelSound(){
+  if(typeof window==='undefined'||!window.AudioContext)return
+  try{
+    wheelAudioContext??=new window.AudioContext()
+    if(wheelAudioContext.state!=='running'){
+      const oscillator=wheelAudioContext.createOscillator()
+      const gain=wheelAudioContext.createGain()
+      gain.gain.value=0
+      oscillator.connect(gain);gain.connect(wheelAudioContext.destination)
+      oscillator.start();oscillator.stop(wheelAudioContext.currentTime+0.01)
+      void wheelAudioContext.resume().catch(()=>{})
+    }
+  }catch{}
+}
+function playWheelTick(){
+  const context=wheelAudioContext
+  if(!context||context.state!=='running')return
+  const now=context.currentTime
+  const oscillator=context.createOscillator()
+  const gain=context.createGain()
+  oscillator.type='triangle'
+  oscillator.frequency.setValueAtTime(1450,now)
+  oscillator.frequency.exponentialRampToValueAtTime(720,now+0.028)
+  gain.gain.setValueAtTime(0.0001,now)
+  gain.gain.exponentialRampToValueAtTime(0.075,now+0.003)
+  gain.gain.exponentialRampToValueAtTime(0.0001,now+0.035)
+  oscillator.connect(gain);gain.connect(context.destination)
+  oscillator.start(now);oscillator.stop(now+0.04)
+}
+function playWinnerCelebration(){
+  const context=wheelAudioContext
+  if(!context||context.state!=='running')return
+  const notes=[523.25,659.25,783.99,1046.5,1318.5]
+  const now=context.currentTime
+  notes.forEach((frequency,index)=>{
+    const start=now+index*0.11
+    const oscillator=context.createOscillator()
+    const gain=context.createGain()
+    oscillator.type='sine'
+    oscillator.frequency.setValueAtTime(frequency,start)
+    gain.gain.setValueAtTime(0.0001,start)
+    gain.gain.exponentialRampToValueAtTime(0.11,start+0.025)
+    gain.gain.exponentialRampToValueAtTime(0.0001,start+0.42)
+    oscillator.connect(gain);gain.connect(context.destination)
+    oscillator.start(start);oscillator.stop(start+0.44)
+  })
+}
+
 function formatDate(value: string) {
   return new Intl.DateTimeFormat('en-IN',{day:'numeric',month:'short',year:'numeric'}).format(new Date(`${value}T12:00:00`))
 }
@@ -83,13 +133,27 @@ export default function App() {
       notify('Winner draft saved privately')
     }catch(error){notify(error instanceof Error?error.message:'Could not select winner');throw error}
   }
-  const publishWinner=async()=>{
-    if(!selected)return
+  const publishWinner=async(groupId:string)=>{
     try{
-      const updated=await api.publishWinner(selected.id)
-      setGroups(gs=>gs.map(g=>g.id===selected.id?updated:g))
+      const updated=await api.publishWinner(groupId)
+      setGroups(gs=>gs.map(g=>g.id===groupId?updated:g))
       notify('Winner added to this group’s history')
-    }catch(error){notify(error instanceof Error?error.message:'Could not publish winner');throw error}
+    }catch(error){notify(error instanceof Error?error.message:'Could not publish winner')}
+  }
+  const startWinnerSpin=async()=>{
+    if(!selected)return
+    unlockWheelSound()
+    const groupId=selected.id
+    try{
+      const updated=await api.startWinnerSpin(groupId)
+      setGroups(gs=>gs.map(g=>g.id===groupId?updated:g))
+      notify('Live winner spin started')
+      const spin=updated.activeWinnerSpin
+      if(spin){
+        const remaining=Math.max(0,Date.parse(spin.startedAt)+spin.durationMs-Date.now())
+        window.setTimeout(()=>void publishWinner(groupId),remaining+150)
+      }
+    }catch(error){notify(error instanceof Error?error.message:'Could not start the live spin');throw error}
   }
   const correctWinner=async(winnerId:string,replacementMemberId:string,reason:string)=>{
     if(!selected)return
@@ -180,7 +244,7 @@ export default function App() {
           </div>
           {activeTab==='Overview'&&<OverviewTab group={selected}/>}
           {activeTab==='Members'&&<div className="mt-5 rounded-xl border border-[#e5e9f0] bg-white"><div className="flex items-center justify-between border-b border-[#edf0f4] p-5"><div><h3 className="font-bold">Group Members</h3><p className="mt-1 text-sm text-[#8a94a5]">{selected.members.length} members</p></div><button onClick={()=>{setMemberToEdit(null);setModal('member')}} className="flex h-10 items-center rounded-lg bg-[#6264df] px-3 text-sm font-semibold text-white"><UserRoundPlus size={16} className="mr-2"/>Add Member</button></div><MembersTable members={selected.members} winnerMemberIds={selected.excludedMemberIds??[]} onEdit={m=>{setMemberToEdit(m);setModal('member')}} onRemove={removeMember}/></div>}
-          {activeTab==='Winner Management'&&<WinnerManagementTab group={selected} onSelect={selectWinnerDraft} onPublish={publishWinner} onCorrect={correctWinner} onRemoveWinner={removeWinner}/>}
+          {activeTab==='Winner Management'&&<WinnerManagementTab group={selected} onSelect={selectWinnerDraft} onSpin={startWinnerSpin} onCorrect={correctWinner} onRemoveWinner={removeWinner}/>}
           {activeTab==='Rules'&&<RulesTab group={selected} saving={rulesSaving} save={saveRules}/>}
           {activeTab==='Settings'&&<SettingsTab edit={()=>setModal('edit')} remove={()=>setModal('delete')} memberView={()=>openMemberView(selected.id)}/>}
         </div>
@@ -274,7 +338,7 @@ function memberRank(members:Member[],member:Member) {
   return 2+members.filter(other=>!other.isSystemMember&&other.name.toLocaleLowerCase()!=='altraverse'&&(other.sponsorMemberNames?.length??0)>sponsorCount).length
 }
 
-function WinnerManagementTab({group,onSelect,onPublish,onCorrect,onRemoveWinner}:{group:BCGroup,onSelect(id:string):Promise<void>,onPublish():Promise<void>,onCorrect(winnerId:string,replacementMemberId:string,reason:string):Promise<void>,onRemoveWinner(winnerId:string):Promise<void>}) {
+function WinnerManagementTab({group,onSelect,onSpin,onCorrect,onRemoveWinner}:{group:BCGroup,onSelect(id:string):Promise<void>,onSpin():Promise<void>,onCorrect(winnerId:string,replacementMemberId:string,reason:string):Promise<void>,onRemoveWinner(winnerId:string):Promise<void>}) {
   const [query,setQuery]=useState('')
   const [showOptions,setShowOptions]=useState(false)
   const [isSelecting,setIsSelecting]=useState(!group.winnerDraft||!group.members.some(member=>member.id===group.winnerDraft?.memberId))
@@ -308,7 +372,7 @@ function WinnerManagementTab({group,onSelect,onPublish,onCorrect,onRemoveWinner}
   }
   const pushWinner=async()=>{
     setPublishing(true);setError('')
-    try{await onPublish();setShowPublishConfirm(false)}catch(reason){setError(reason instanceof Error?reason.message:'Could not publish this winner')}
+    try{await onSpin();setShowPublishConfirm(false)}catch(reason){setError(reason instanceof Error?reason.message:'Could not start the live spin')}
     finally{setPublishing(false)}
   }
   const recordCorrection=async()=>{
@@ -332,6 +396,7 @@ function WinnerManagementTab({group,onSelect,onPublish,onCorrect,onRemoveWinner}
   }
 
   return <div className="mt-5 grid gap-5 lg:grid-cols-[1.15fr_.85fr]">
+    {group.activeWinnerSpin&&<div className="lg:col-span-2"><WinnerWheel members={group.members} winner={null} spin={group.activeWinnerSpin}/></div>}
     <section className="rounded-xl border border-[#e5e9f0] bg-white p-5 shadow-[0_2px_12px_rgba(16,24,43,.03)] lg:p-6">
       <div className="flex items-start gap-3"><div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#fff5df] text-[#a97927]"><Trophy size={21}/></div><div><h2 className="font-bold">Select This Month’s Winner</h2><p className="mt-1 text-sm text-[#8a94a5]">Choose an eligible member from {group.name}.</p></div></div>
 
@@ -342,7 +407,7 @@ function WinnerManagementTab({group,onSelect,onPublish,onCorrect,onRemoveWinner}
       {currentWinner&&eligible.length>0&&<p className="mt-6 rounded-lg border border-[#edf0f4] bg-[#fafbfc] p-4 text-sm text-[#7d8798]">This month’s winner has been published. The next selection opens in the next group month.</p>}
       {members.length===0&&<p className="mt-6 rounded-lg border border-[#edf0f4] bg-[#fafbfc] p-4 text-sm text-[#7d8798]">Add members to this group before selecting a winner.</p>}
 
-      <div className="mt-6 flex flex-col gap-2 border-t border-[#edf0f4] pt-5 sm:flex-row sm:items-center sm:justify-between"><div><p className="text-sm font-semibold text-[#313b50]">Push Winner Announcement</p><p className="mt-1 text-xs text-[#8a94a5]">Published winners are added to this group’s permanent history.</p></div><button type="button" disabled={!selectedMember||!draftIsCurrent||isSelecting||Boolean(currentWinner)||saving||publishing} onClick={()=>setShowPublishConfirm(true)} className="h-10 rounded-lg bg-[#6264df] px-4 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-45">Push Winner Announcement</button></div>
+      <div className="mt-6 flex flex-col gap-2 border-t border-[#edf0f4] pt-5 sm:flex-row sm:items-center sm:justify-between"><div><p className="text-sm font-semibold text-[#313b50]">Live winner spin</p><p className="mt-1 text-xs text-[#8a94a5]">Members who have joined this group can watch the wheel spin.</p></div><button type="button" disabled={!selectedMember||!draftIsCurrent||isSelecting||Boolean(currentWinner)||Boolean(group.activeWinnerSpin)||saving||publishing} onClick={()=>setShowPublishConfirm(true)} className="h-10 rounded-lg bg-[#6264df] px-4 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-45">{group.activeWinnerSpin?'Spinning…':'Start Live Spin'}</button></div>
       {error&&<p role="alert" className="mt-3 rounded-lg border border-red-100 bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
     </section>
 
@@ -353,7 +418,7 @@ function WinnerManagementTab({group,onSelect,onPublish,onCorrect,onRemoveWinner}
       {corrections.length>0&&<section className="rounded-xl border border-[#e5e9f0] bg-white p-5"><h3 className="font-bold">Correction Audit</h3><div className="mt-3 space-y-3">{[...corrections].reverse().map(item=><div key={item.id} className="rounded-lg bg-[#f8f7fc] p-3"><p className="text-sm font-semibold text-[#30384b]">{item.fromName} → {item.toName}</p><p className="mt-1 text-xs text-[#8a94a5]">{formatDate(item.correctedAt.slice(0,10))} · Admin correction</p><p className="mt-2 text-xs text-[#596276]">{item.reason}</p></div>)}</div></section>}
     </div>
 
-    {showPublishConfirm&&<div className="fixed inset-0 z-[70] flex items-center justify-center bg-[#10182b]/50 p-4 backdrop-blur-[2px]" role="presentation" onMouseDown={event=>event.target===event.currentTarget&&!publishing&&setShowPublishConfirm(false)}><div role="dialog" aria-modal="true" aria-labelledby="publish-winner-title" className="w-full max-w-[440px] rounded-2xl bg-white p-6 shadow-2xl"><div className="mb-4 flex h-11 w-11 items-center justify-center rounded-full bg-[#fff5df] text-[#a97927]"><Trophy size={21}/></div><h2 id="publish-winner-title" className="text-lg font-bold">Are you sure you want to announce this month&apos;s winner?</h2><p className="mt-2 text-sm text-[#7d8798]">{selectedMember?.name} will be published as this group’s winner and added to its permanent history.</p><div className="mt-6 flex justify-end gap-2"><button type="button" disabled={publishing} onClick={()=>setShowPublishConfirm(false)} className="h-10 rounded-lg border border-[#dde2ea] px-4 text-sm">Cancel</button><button type="button" disabled={publishing||!selectedMember||!draftIsCurrent||Boolean(currentWinner)} onClick={()=>void pushWinner()} className="h-10 rounded-lg bg-[#6264df] px-4 text-sm font-semibold text-white disabled:opacity-50">{publishing?'Publishing…':'Confirm Announcement'}</button></div></div></div>}
+    {showPublishConfirm&&<div className="fixed inset-0 z-[70] flex items-center justify-center bg-[#10182b]/50 p-4 backdrop-blur-[2px]" role="presentation" onMouseDown={event=>event.target===event.currentTarget&&!publishing&&setShowPublishConfirm(false)}><div role="dialog" aria-modal="true" aria-labelledby="publish-winner-title" className="w-full max-w-[440px] rounded-2xl bg-white p-6 shadow-2xl"><div className="mb-4 flex h-11 w-11 items-center justify-center rounded-full bg-[#fff5df] text-[#a97927]"><Trophy size={21}/></div><h2 id="publish-winner-title" className="text-lg font-bold">Start this month&apos;s live winner spin?</h2><p className="mt-2 text-sm text-[#7d8798]">The wheel will spin to <b>{selectedMember?.name}</b>. Group members who are signed in will see the spin, then the winner will be published automatically.</p><div className="mt-6 flex justify-end gap-2"><button type="button" disabled={publishing} onClick={()=>setShowPublishConfirm(false)} className="h-10 rounded-lg border border-[#dde2ea] px-4 text-sm">Cancel</button><button type="button" disabled={publishing||!selectedMember||!draftIsCurrent||Boolean(currentWinner)||Boolean(group.activeWinnerSpin)} onClick={()=>void pushWinner()} className="h-10 rounded-lg bg-[#6264df] px-4 text-sm font-semibold text-white disabled:opacity-50">{publishing?'Starting…':'Start Live Spin'}</button></div></div></div>}
     {winnerToRemove&&<div className="fixed inset-0 z-[70] flex items-center justify-center bg-[#10182b]/50 p-4 backdrop-blur-[2px]" role="presentation" onMouseDown={event=>event.target===event.currentTarget&&!removingWinner&&setWinnerToRemove(null)}><div role="dialog" aria-modal="true" aria-labelledby="remove-winner-title" className="w-full max-w-[440px] rounded-2xl bg-white p-6 shadow-2xl"><div className="mb-4 flex h-11 w-11 items-center justify-center rounded-full bg-red-50 text-red-600"><Trash2 size={20}/></div><h2 id="remove-winner-title" className="text-lg font-bold">Remove {winnerToRemove.name} from winners?</h2><p className="mt-2 text-sm text-[#7d8798]">This removes the win and its correction records. The member can participate again if no other win still excludes them. Removing the current winner will clear this month’s winner.</p>{error&&<p role="alert" className="mt-3 text-sm text-red-600">{error}</p>}<div className="mt-6 flex justify-end gap-2"><button type="button" disabled={removingWinner} onClick={()=>setWinnerToRemove(null)} className="h-10 rounded-lg border border-[#dde2ea] px-4 text-sm">Cancel</button><button type="button" disabled={removingWinner} onClick={()=>void removeWinner()} className="h-10 rounded-lg bg-red-600 px-4 text-sm font-semibold text-white disabled:opacity-50">{removingWinner?'Removing…':'Remove Winner'}</button></div></div></div>}
     {correctionTarget&&<div className="fixed inset-0 z-[70] flex items-center justify-center bg-[#10182b]/50 p-4 backdrop-blur-[2px]" role="presentation" onMouseDown={event=>event.target===event.currentTarget&&!correcting&&setCorrectionTarget(null)}><div role="dialog" aria-modal="true" aria-labelledby="winner-correction-title" className="max-h-[90vh] w-full max-w-[500px] overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl"><div className="mb-4 flex items-center justify-between"><div><h2 id="winner-correction-title" className="text-lg font-bold">Edit Winner</h2><p className="mt-1 text-sm text-[#7d8798]">Winner changes are recorded in the audit history.</p></div><button type="button" disabled={correcting} onClick={()=>setCorrectionTarget(null)} aria-label="Close correction dialog"><X size={20}/></button></div><p className="mb-4 rounded-lg bg-[#fafbfc] p-3 text-sm">Editing winner <b>{correctionTarget.name}</b></p>{eligible.length?<><label htmlFor="correction-replacement" className="mb-2 block text-sm font-semibold">Replacement winner</label><select id="correction-replacement" value={replacementMemberId} onChange={event=>setReplacementMemberId(event.target.value)} className="h-11 w-full rounded-lg border border-[#dde2ea] px-3 text-sm"><option value="">Select an eligible member</option>{eligible.map(member=><option key={member.id} value={member.id}>{member.name}</option>)}</select><label htmlFor="correction-reason" className="mb-2 mt-4 block text-sm font-semibold">Correction reason</label><textarea id="correction-reason" value={correctionReason} onChange={event=>setCorrectionReason(event.target.value)} maxLength={500} placeholder="Explain why this correction is needed" className="min-h-24 w-full resize-y rounded-lg border border-[#dde2ea] px-3 py-2 text-sm outline-none focus:border-[#6264df]"/></>:<p className="rounded-lg bg-[#fafbfc] p-3 text-sm text-[#7d8798]">No eligible replacement members remain in this group.</p>}{error&&<p role="alert" className="mt-3 text-sm text-red-600">{error}</p>}<div className="mt-6 flex justify-end gap-2"><button type="button" disabled={correcting} onClick={()=>setCorrectionTarget(null)} className="h-10 rounded-lg border border-[#dde2ea] px-4 text-sm">Cancel</button><button type="button" disabled={correcting||!replacementMemberId||correctionReason.trim().length<5} onClick={()=>void recordCorrection()} className="h-10 rounded-lg bg-[#6264df] px-4 text-sm font-semibold text-white disabled:opacity-50">{correcting?'Saving…':'Save Changes'}</button></div></div></div>}
   </div>
@@ -433,7 +498,7 @@ function MemberView({group,onExit,exitLabel='Admin preview',live=false}:{group:B
     <main className="mx-auto max-w-[1120px] px-5 py-7 lg:py-10">
       {showRules?<><button onClick={()=>setShowRules(false)} className="mb-4 flex items-center gap-2 text-sm font-semibold text-[#6264df] hover:text-[#4e50c5]"><ChevronRight size={16} className="rotate-180"/>Back to group</button><section className="overflow-hidden rounded-2xl border border-[#e3e7ef] bg-white shadow-[0_8px_30px_rgba(16,24,43,.06)]"><div className="bg-[linear-gradient(135deg,#171f35,#343b70)] px-6 py-8 text-white sm:px-9 sm:py-10"><p className="text-xs font-semibold uppercase tracking-[.18em] text-[#c4c8ff]">{shown.name}</p><div className="mt-2 flex items-center justify-between gap-4"><h1 className="text-3xl font-bold tracking-tight sm:text-4xl">Group Rules</h1><div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-white/10 text-[#d5d6ff]"><ClipboardList size={24}/></div></div><p className="mt-2 max-w-xl text-sm leading-6 text-slate-300">Please read and follow these guidelines while participating in the group.</p></div><div className="bg-[linear-gradient(180deg,#fbfbff,#fff)] p-4 sm:p-8">{shown.rules?.length?<ol className="mx-auto max-w-3xl space-y-3">{shown.rules.map((rule,index)=><li key={`${index}-${rule}`} className="group flex gap-4 rounded-xl border border-[#e8ebf4] bg-white p-4 shadow-[0_3px_12px_rgba(24,34,64,.035)] transition hover:border-[#d7d9ff] hover:shadow-[0_7px_20px_rgba(70,75,160,.08)] sm:gap-5 sm:p-5"><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#eef0ff] text-sm font-bold text-[#6264df]">{String(index+1).padStart(2,'0')}</span><p className="whitespace-pre-wrap break-words pt-1.5 text-sm leading-7 text-[#3d475b] sm:text-[15px]">{rule}</p></li>)}</ol>:<div className="mx-auto max-w-xl rounded-2xl border border-dashed border-[#dfe4ed] bg-white px-6 py-12 text-center"><div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[#f2f3ff] text-[#7779df]"><ClipboardList size={22}/></div><h2 className="mt-4 font-semibold text-[#313b50]">No rules have been added yet</h2><p className="mt-1 text-sm text-[#8a94a5]">Please check back later for this group’s guidelines.</p></div>}</div></section></>:<>
       <div className="overflow-hidden rounded-2xl border border-[#e3e7ef] bg-white"><div className="bg-[linear-gradient(135deg,#171f35,#252d50)] p-4 text-white sm:p-6 md:p-8"><Status status={shown.status}/><h1 className="mt-2 text-xl font-bold sm:text-2xl md:text-3xl">{shown.name}</h1><p className="mt-2 text-3xl font-extrabold text-[#cfd1ff] sm:text-4xl md:text-5xl">{formatAmount(shown.winningAmount)} <span className="text-xs font-normal text-slate-300 sm:text-sm">Winning Price</span></p><div className="mt-4 grid grid-cols-2 gap-3 border-t border-white/10 pt-4 text-xs sm:mt-6 sm:gap-4 sm:pt-5 sm:text-sm md:grid-cols-6"><div><p className="text-slate-400">Participation amount</p><b className="mt-1 block">{formatAmount(shown.amount)}</b></div><div><p className="text-slate-400">Group type</p><b className="mt-1 block">{shown.type}</b></div><div><p className="text-slate-400">Starting date</p><b className="mt-1 block">{formatDate(shown.startDate)}</b></div><div><p className="text-slate-400">End date</p><b className="mt-1 block">{formatDate(groupEndDate(shown.startDate,shown.duration))}</b></div><div><p className="text-slate-400">Duration</p><b className="mt-1 block">{shown.duration} Months</b></div><div><p className="text-slate-400">Members</p><b className="mt-1 block">{shown.members.length} People</b></div></div></div></div>
-      <WinnerWheel key={`${shown.id}-${shown.currentMonthNumber??'current'}-${shown.latestWinner?.publishedAt??'pending'}-${shown.latestWinner?.memberId??'pending'}`} members={shown.members} winner={shown.latestWinner}/>
+      <WinnerWheel key={`${shown.id}-${shown.currentMonthNumber??'current'}`} members={shown.members} winner={shown.latestWinner} spin={shown.activeWinnerSpin}/>
       <div className="mt-5"><section className="overflow-hidden rounded-2xl border border-[#e3e7ef] bg-white"><div className="border-b border-[#edf0f4] p-4 sm:p-5"><h2 className="font-bold">Participated Members</h2></div><div className="divide-y divide-[#f0f2f6]">{members.map((m,index)=>{const rank=memberRank(members,m), sponsors=m.sponsorMemberNames??[];return <div key={m.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3 sm:flex-nowrap sm:px-5 sm:py-4"><span className="w-6 shrink-0 text-sm font-semibold text-[#8a94a5]">{index+1}.</span><div className="flex min-w-0 flex-1 basis-40 items-center"><div className="mr-3 flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#f1f2ff] text-xs font-bold text-[#6264df]">{m.name.split(' ').map(x=>x[0]).slice(0,2).join('')}</div><div className="flex min-w-0 items-center gap-2"><p className="truncate font-semibold">{m.name}</p>{shown.excludedMemberIds?.includes(m.id)&&<span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-700" title="Winner" aria-label="Winner"><Check size={13}/></span>}</div></div><div className="w-full pl-9 text-sm text-[#596276] sm:w-auto sm:max-w-[45%] sm:pl-0"><div className="flex items-center justify-between gap-2"><span className="font-semibold">Referred By · {sponsors.length}</span><span className={`ml-auto shrink-0 rounded-full px-3 py-1.5 text-sm font-bold ${rank?'bg-[#eef0ff] text-[#6264df]':'bg-slate-100 text-slate-500'}`}>{rank?`Rank ${rank}`:'No rank'}</span></div>{sponsors.length?<ol className="mt-1 flex flex-wrap gap-x-3 gap-y-1">{sponsors.map((sponsor,sponsorIndex)=><li key={`${sponsorIndex}-${sponsor}`} className="max-w-full break-words">{sponsorIndex+1}. {sponsor}</li>)}</ol>:<span className="block">None</span>}</div></div>})}</div></section></div>
       </>}
     </main>
@@ -442,27 +507,63 @@ function MemberView({group,onExit,exitLabel='Admin preview',live=false}:{group:B
 
 
 const wheelPalette=['#6d5ce8','#263765','#bd8b35','#493bb0','#182541','#8b70ed','#d7b45c','#344a83']
-function WinnerWheel({members,winner}:{members:Member[];winner:NonNullable<BCGroup['latestWinner']>|null|undefined}) {
+function WinnerWheel({members,winner,spin}:{members:Member[];winner:NonNullable<BCGroup['latestWinner']>|null|undefined;spin?:BCGroup['activeWinnerSpin']}) {
   const entries=members
-  const winnerIndex=winner?entries.findIndex(member=>winner.memberId?member.id===winner.memberId:member.name===winner.name):-1
+  const targetMemberId=spin?.memberId??winner?.memberId
+  const winnerIndex=targetMemberId?entries.findIndex(member=>member.id===targetMemberId):winner?entries.findIndex(member=>member.name===winner.name):-1
   const targetIndex=winnerIndex>=0?winnerIndex:0
   const segments=Math.max(entries.length,1)
   const angle=360/segments
   const landing=winnerIndex>=0?((360-((targetIndex+.5)*angle))%360+360)%360:0
+  const [rotation,setRotation]=useState(()=>spin?0:landing)
+  const lastTickRef=useRef(-1)
+  const lastWinnerRef=useRef(winner?.id??winner?.memberId??null)
+  const sawLiveSpinRef=useRef(Boolean(spin))
+  useEffect(()=>{if(spin)sawLiveSpinRef.current=true},[spin?.id])
+  useEffect(()=>{
+    const winnerId=winner?.id??winner?.memberId??null
+    if(!winnerId)return
+    if(sawLiveSpinRef.current&&lastWinnerRef.current!==winnerId)playWinnerCelebration()
+    lastWinnerRef.current=winnerId
+    sawLiveSpinRef.current=false
+  },[winner?.id,winner?.memberId])
+  useEffect(()=>{
+    if(!spin){setRotation(landing);return}
+    const baseAngle=0
+    const delta=((landing-baseAngle)%360+360)%360
+    const finishAngle=baseAngle+360*7+delta
+    lastTickRef.current=Math.floor(baseAngle/angle)
+    let frame=0
+    const animate=()=>{
+      const progress=Math.max(0,Math.min(1,(Date.now()-Date.parse(spin.startedAt))/spin.durationMs))
+      const eased=1-Math.pow(1-progress,4)
+      const currentRotation=baseAngle+(finishAngle-baseAngle)*eased
+      const currentTick=Math.floor(currentRotation/angle)
+      if(currentTick>lastTickRef.current){
+        lastTickRef.current=currentTick
+        playWheelTick()
+      }
+      setRotation(currentRotation)
+      if(progress<1)frame=window.requestAnimationFrame(animate)
+    }
+    frame=window.requestAnimationFrame(animate)
+    return()=>window.cancelAnimationFrame(frame)
+  },[spin?.id,spin?.startedAt,spin?.durationMs,landing,angle])
+  const spinInProgress=Boolean(spin&&Date.now()<Date.parse(spin.startedAt)+spin.durationMs)
   return <section className="winner-stage mt-5 overflow-hidden rounded-3xl p-5 text-white shadow-[0_18px_55px_rgba(24,27,59,.18)] sm:p-8">
     <div className="pointer-events-none absolute inset-0 winner-stage-glow"/>
     <div className="relative mx-auto max-w-3xl text-center">
       <p className="text-[11px] font-bold uppercase tracking-[.24em] text-[#dfc779]">Monthly announcement</p>
-      <h2 className="mt-2 text-2xl font-extrabold tracking-tight sm:text-3xl">{winner?"This Month's Published Winner":'Group Winner Wheel'}</h2>
+      <h2 className="mt-2 text-2xl font-extrabold tracking-tight sm:text-3xl">{winner?"This Month's Published Winner":spin?'Live Winner Spin':'Group Winner Wheel'}</h2>
       <div className="wheel-wrap mx-auto mt-7">
         <div className="wheel-pointer" aria-hidden="true"/>
-        <div className="winner-wheel" style={{transform:`rotate(${landing}deg)`,background:`conic-gradient(${entries.map((_,i)=>`${wheelPalette[i%wheelPalette.length]} ${i*angle}deg ${(i+1)*angle}deg`).join(',')})`}} aria-label={`Locked wheel with ${entries.length} group members`}>
+        <div className="winner-wheel" style={{transform:`rotate(${rotation}deg)`,willChange:spinInProgress?'transform':undefined,background:`conic-gradient(${entries.map((_,i)=>`${wheelPalette[i%wheelPalette.length]} ${i*angle}deg ${(i+1)*angle}deg`).join(',')})`}} aria-label={`${spin?'Spinning':'Locked'} wheel with ${entries.length} group members`}>
           {entries.map((member,index)=><div key={member.id} className={`wheel-label${entries.length>18?' wheel-label-dense':''}`} style={{transform:`translate(-50%,-50%) rotate(${index*angle+angle/2}deg) translateY(calc(var(--wheel-size) * -.355)) rotate(${-(index*angle+angle/2)}deg)`}}><span>{member.name}</span></div>)}
           <button type="button" disabled className="wheel-center" aria-label="Winner wheel is locked"><LockKeyhole size={20} style={{transform:`rotate(${-landing}deg)`}} aria-hidden="true"/></button>
         </div>
       </div>
-      <p className="mt-4 text-xs text-indigo-100/60">{winner?'The winner has been published. This wheel is locked.':'This wheel is locked until this month’s winner is published.'}</p>
-      {winner&&<div className="winner-reveal mt-6" aria-live="polite"><p className="text-sm font-black tracking-[.3em] text-[#f0d77d]">CONGRATULATIONS!</p><p className="mt-2 text-[11px] font-bold tracking-[.24em] text-indigo-100/70">THIS MONTH&apos;S WINNER</p><p className="mt-2 break-words text-3xl font-black text-white sm:text-4xl">{winner.name}</p></div>}
+      <p className="mt-4 text-xs text-indigo-100/60">{winner?'This month’s winner has been announced.':spinInProgress?'The wheel is spinning. Watch for this month’s winner.':spin?'The spin is complete. Revealing this month’s winner…':'Stay tuned for this month’s winner announcement.'}</p>
+      {winner&&<div className="winner-reveal mt-6" aria-live="polite"><div className="winner-confetti" aria-hidden="true">{Array.from({length:28},(_,index)=><i key={index} style={{left:`${(index*37)%100}%`,animationDelay:`${(index%8)*.08}s`,background:['#f0d77d','#fff1b8','#a99cff','#f7f8ff'][index%4]}}/>)}</div><div className="relative z-10 mx-auto max-w-lg rounded-2xl border border-[#f0d77d]/40 bg-white/[.06] px-5 py-5 shadow-[0_0_35px_rgba(240,215,125,.12)] backdrop-blur-sm"><p className="text-sm font-black tracking-[.3em] text-[#f0d77d]">CONGRATULATIONS!</p><p className="mt-2 text-[11px] font-bold tracking-[.24em] text-indigo-100/70">THIS MONTH&apos;S WINNER</p><p className="mt-2 break-words text-3xl font-black text-white sm:text-4xl">{winner.name}</p></div></div>}
     </div>
   </section>
 }
@@ -492,6 +593,7 @@ function MemberPasswordLogin() {
 
   const submit=async(event:React.FormEvent<HTMLFormElement>)=>{
     event.preventDefault();setError('')
+    unlockWheelSound()
     const data=new FormData(event.currentTarget)
     const password=String(data.get('password')||'')
     try {

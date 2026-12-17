@@ -48,6 +48,14 @@ const winnerDraftSchema = new Schema({
   monthNumber: { type: Number, required: true, min: 1 },
 }, { _id: false })
 
+const winnerSpinSchema = new Schema({
+  memberId: { type: Schema.Types.ObjectId, required: true },
+  name: { type: String, required: true, trim: true, maxlength: 120 },
+  monthNumber: { type: Number, required: true, min: 1 },
+  startedAt: { type: Date, required: true },
+  durationMs: { type: Number, required: true, min: 1000, max: 30000 },
+})
+
 const winnerCorrectionSchema = new Schema({
   winnerId: { type: Schema.Types.ObjectId, required: true },
   fromMemberId: { type: Schema.Types.ObjectId, required: true },
@@ -77,6 +85,7 @@ const groupSchema = new Schema({
   passwordVersion: { type: Number, default: 1 },
   members: { type: [memberSchema], default: [] },
   winnerDraft: { type: winnerDraftSchema, default: undefined },
+  activeWinnerSpin: { type: winnerSpinSchema, default: undefined },
   winners: { type: [groupWinnerSchema], default: [] },
   winnerCorrections: { type: [winnerCorrectionSchema], default: [] },
 }, { timestamps: true })
@@ -284,6 +293,13 @@ function groupDto(group: InstanceType<typeof Group>) {
       name: group.winnerDraft.name,
       monthNumber: group.winnerDraft.monthNumber,
     } : null,
+    activeWinnerSpin: group.activeWinnerSpin ? {
+      id: group.activeWinnerSpin._id.toString(),
+      memberId: group.activeWinnerSpin.memberId.toString(),
+      monthNumber: group.activeWinnerSpin.monthNumber,
+      startedAt: group.activeWinnerSpin.startedAt.toISOString(),
+      durationMs: group.activeWinnerSpin.durationMs,
+    } : null,
     winners,
     winnerCorrections,
     excludedMemberIds,
@@ -335,6 +351,22 @@ function memberHasWon(group: InstanceType<typeof Group>, memberId: string) {
     || group.winnerCorrections.some(correction => correction.toMemberId.toString() === memberId)
 }
 
+async function finishWinnerSpin(group: InstanceType<typeof Group>) {
+  const spin = group.activeWinnerSpin
+  if (!spin || Date.now() < spin.startedAt.getTime() + spin.durationMs) return group
+  const updated = await Group.findOneAndUpdate({
+    _id: group._id,
+    'activeWinnerSpin._id': spin._id,
+    'winners.monthNumber': { $ne: spin.monthNumber },
+  }, {
+    $push: { winners: { memberId: spin.memberId, name: spin.name, monthNumber: spin.monthNumber, status: 'published', publishedAt: new Date() } },
+    $unset: { activeWinnerSpin: 1, winnerDraft: 1 },
+  }, { new: true, runValidators: true }).select('+passwordIv +passwordAuthTag +passwordCiphertext +passwordLookup')
+  if (updated) return updated
+  const latest = await Group.findById(group._id).select('+passwordIv +passwordAuthTag +passwordCiphertext +passwordLookup')
+  return latest ?? group
+}
+
 function publicGroupDto(group: InstanceType<typeof Group>) {
   const currentMonthNumber = currentGroupMonthNumber(group)
   const latestWinner = [...group.winners].filter(winner => winner.monthNumber === currentMonthNumber).sort((a,b)=>b.publishedAt.getTime()-a.publishedAt.getTime())[0]
@@ -349,6 +381,13 @@ function publicGroupDto(group: InstanceType<typeof Group>) {
     status: group.status,
     description: group.description,
     rules: Array.isArray(group.rules) ? group.rules : (group.rules ? String(group.rules).split('\n').filter(Boolean) : []),
+    activeWinnerSpin: group.activeWinnerSpin ? {
+      id: group.activeWinnerSpin._id.toString(),
+      memberId: group.activeWinnerSpin.memberId.toString(),
+      monthNumber: group.activeWinnerSpin.monthNumber,
+      startedAt: group.activeWinnerSpin.startedAt.toISOString(),
+      durationMs: group.activeWinnerSpin.durationMs,
+    } : null,
     memberCount: group.members.length,
     excludedMemberIds: [...new Set([
       ...group.winners.map(winner => winner.memberId.toString()),
@@ -447,8 +486,9 @@ app.post('/api/member/logout', (_req, res) => {
 
 app.get('/api/member/group', memberSession, async (_req, res) => {
   const session = res.locals.memberSession as { groupId: string; passwordVersion: number }
-  const group = await Group.findById(session.groupId)
+  let group = await Group.findById(session.groupId)
   if (!group || group.passwordVersion !== session.passwordVersion) return res.status(403).json({ error: 'Group password has changed; sign in again' })
+  group = await finishWinnerSpin(group)
   if (ensureAltraverseMember(group)) await group.save()
   const publishedWinner = [...group.winners].filter(winner => winner.monthNumber === currentGroupMonthNumber(group)).sort((a,b)=>b.publishedAt.getTime()-a.publishedAt.getTime())[0]
   return res.json({
@@ -489,6 +529,7 @@ app.use('/api', authenticate, requireAdmin)
 app.put('/api/groups/:id/winner-draft', async (req: AuthRequest, res) => {
   const group = await ownedGroup(req, res)
   if (!group) return
+  if (group.activeWinnerSpin) return res.status(409).json({ error: 'A live winner spin is already in progress' })
   const memberId = typeof req.body.memberId === 'string' ? req.body.memberId : ''
   if (!Types.ObjectId.isValid(memberId)) return res.status(400).json({ error: 'Select a valid group member' })
   const member = group.members.id(memberId)
@@ -517,40 +558,35 @@ app.put('/api/groups/:id/winner-draft', async (req: AuthRequest, res) => {
   return res.json(groupDto(updated))
 })
 
+app.post('/api/groups/:id/winner-spin', async (req: AuthRequest, res) => {
+  const group = await ownedGroup(req, res)
+  if (!group) return
+  if (group.activeWinnerSpin) return res.status(409).json({ error: 'A live winner spin is already in progress' })
+  const draft = group.winnerDraft
+  if (!draft?.memberId) return res.status(400).json({ error: 'Select a winner before starting the spin' })
+  const memberId = draft.memberId.toString()
+  const member = group.members.id(memberId)
+  const monthNumber = currentGroupMonthNumber(group)
+  if (!member) return res.status(409).json({ error: 'The selected member is no longer in this group' })
+  if (draft.monthNumber !== monthNumber) return res.status(409).json({ error: 'This draft is for a different month. Choose the winner again.' })
+  if (memberHasWon(group, memberId)) return res.status(409).json({ error: 'This member has already won in this group' })
+  if (group.winners.some(winner => winner.monthNumber === monthNumber)) return res.status(409).json({ error: 'This month’s winner has already been published' })
+  group.activeWinnerSpin = { memberId: member._id, name: member.name, monthNumber, startedAt: new Date(), durationMs: 10000 }
+  await group.save()
+  return res.json(groupDto(group))
+})
+
 app.post('/api/groups/:id/winner-publish', async (req: AuthRequest, res) => {
   const group = await ownedGroup(req, res)
   if (!group) return
-  const draft = group.winnerDraft
-  if (!draft?.memberId) return res.status(400).json({ error: 'Select a winner before publishing' })
-  const memberId = draft.memberId.toString()
-  const member = group.members.id(memberId)
-  if (!member) return res.status(409).json({ error: 'The selected member is no longer in this group' })
-  const monthNumber = currentGroupMonthNumber(group)
-  if (draft.monthNumber !== monthNumber) return res.status(409).json({ error: 'This draft is for a different month. Choose the winner again.' })
-  if (memberHasWon(group, memberId)) {
-    return res.status(409).json({ error: 'This member has already won in this group' })
+  const spin = group.activeWinnerSpin
+  if (!spin) {
+    if (group.winners.some(winner => winner.monthNumber === currentGroupMonthNumber(group))) return res.json(groupDto(group))
+    return res.status(400).json({ error: 'Start the live spin before publishing its winner' })
   }
-  if (group.winners.some(winner => winner.monthNumber === monthNumber)) {
-    return res.status(409).json({ error: 'This month’s winner has already been published' })
-  }
-
-  const updated = await Group.findOneAndUpdate({
-    _id: group._id,
-    adminId: req.auth?.userId,
-    'winnerDraft.memberId': member._id,
-    'winnerDraft.monthNumber': monthNumber,
-    members: { $elemMatch: { _id: member._id } },
-    'winners.memberId': { $ne: member._id },
-    'winnerCorrections.toMemberId': { $ne: member._id },
-    'winners.monthNumber': { $ne: monthNumber },
-  }, {
-    $push: { winners: { memberId: member._id, name: member.name, monthNumber, status: 'published', publishedAt: new Date() } },
-    $unset: { winnerDraft: 1 },
-  }, { new: true, runValidators: true })
-    .select('+passwordIv +passwordAuthTag +passwordCiphertext +passwordLookup')
-
-  if (!updated) return res.status(409).json({ error: 'Winner was already published or is no longer eligible' })
-  return res.json(groupDto(updated))
+  if (Date.now() < spin.startedAt.getTime() + spin.durationMs) return res.status(409).json({ error: 'The live spin is still in progress' })
+  const completed = await finishWinnerSpin(group)
+  return res.json(groupDto(completed))
 })
 
 app.post('/api/groups/:id/winner-correction', async (req: AuthRequest, res) => {
@@ -648,8 +684,12 @@ app.get('/api/groups', async (req: AuthRequest, res) => {
   const groups = await Group.find({ adminId: req.auth?.userId })
     .select('+passwordIv +passwordAuthTag +passwordCiphertext')
     .sort({ createdAt: -1 })
-  for (const group of groups) if (ensureAltraverseMember(group)) await group.save()
-  return res.json(groups.map(groupDto))
+  const refreshed = []
+  for (const group of groups) {
+    if (ensureAltraverseMember(group)) await group.save()
+    refreshed.push(await finishWinnerSpin(group))
+  }
+  return res.json(refreshed.map(groupDto))
 })
 
 app.post('/api/groups', async (req: AuthRequest, res) => {
