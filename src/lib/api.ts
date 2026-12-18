@@ -1,9 +1,10 @@
 export type Member = {
   id: string
   name: string
-  ranks: number[]
+  points: number
+  joinedAt: string
+  sponsorMemberId?: string | null
   sponsorMemberNames: string[]
-  manualRank?: number | null
   phone?: string
   isSystemMember?: boolean
 }
@@ -91,14 +92,12 @@ export const api = {
   updateGroupRules: (id: string, rules: string[]) =>
     request<BCGroup>(`/groups/${id}/rules`, { method: 'PUT', body: JSON.stringify({ rules }) }),
   deleteGroup: (id: string) => request<void>(`/groups/${id}`, { method: 'DELETE' }),
-  createMember: (groupId: string, data: { name: string; phone: string; sponsorMemberId: string; manualRank: number | null }) =>
+  createMember: (groupId: string, data: { name: string; phone: string; sponsorMemberId: string }) =>
     request<BCGroup>(`/groups/${groupId}/members`, { method: 'POST', body: JSON.stringify(data) }),
-  updateMember: (groupId: string, memberId: string, data: { name: string; phone: string; sponsorMemberId: string; manualRank: number | null }) =>
+  updateMember: (groupId: string, memberId: string, data: { name: string; phone: string; sponsorMemberId: string }) =>
     request<BCGroup>(`/groups/${groupId}/members/${memberId}`, { method: 'PATCH', body: JSON.stringify(data) }),
   deleteMember: (groupId: string, memberId: string) =>
     request<BCGroup>(`/groups/${groupId}/members/${memberId}`, { method: 'DELETE' }),
-  updateRanks: (groupId: string, memberId: string, ranks: number[]) =>
-    request<BCGroup>(`/groups/${groupId}/members/${memberId}/ranks`, { method: 'PUT', body: JSON.stringify({ ranks }) }),
   selectWinner: (groupId: string, memberId: string) =>
     request<BCGroup>(`/groups/${groupId}/winner-draft`, { method: 'PUT', body: JSON.stringify({ memberId }) }),
   scheduleWinner: (groupId: string, scheduledAt: string | null) =>

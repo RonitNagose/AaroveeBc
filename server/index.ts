@@ -27,9 +27,10 @@ if (groupPasswordKey.length !== 32) throw new Error('GROUP_PASSWORD_ENCRYPTION_K
 const memberSchema = new Schema({
   name: { type: String, required: true, trim: true, maxlength: 120 },
   phone: { type: String, trim: true, maxlength: 40, default: '' },
-  ranks: { type: [Number], default: [] },
+  sponsorMemberId: { type: Schema.Types.ObjectId, default: null },
+  points: { type: Number, min: 0, default: 0, validate: Number.isInteger },
+  pointAwards: { type: [{ referralMemberId: { type: Schema.Types.ObjectId, required: true }, points: { type: Number, required: true, min: 1, max: 30 } }], default: [] },
   sponsorMemberNames: { type: [{ type: String, trim: true, maxlength: 120 }], default: [] },
-  manualRank: { type: Number, min: 1, max: 999999, default: null, validate: (rank: number | null) => rank === null || Number.isInteger(rank) },
   isSystemMember: { type: Boolean, default: false },
   // Retained for compatibility with data written by the earlier sponsor-count version.
   sponsorMembers: { type: Number, min: 0, default: 0, validate: Number.isInteger },
@@ -103,6 +104,62 @@ const userSchema = new Schema({
 const Group = mongoose.model('BCGroup', groupSchema)
 const User = mongoose.model('User', userSchema)
 
+async function backfillReferralPoints() {
+  const groups = await Group.find({})
+  for (const group of groups) {
+    let changed = false
+    // Older records kept the relationship only as a referrer's list of referred member names.
+    for (const member of group.members) {
+      if (member.sponsorMemberId) continue
+      const legacySponsor = group.members.find(candidate =>
+        candidate._id.toString() !== member._id.toString() &&
+        candidate.sponsorMemberNames.some(name => name.toLocaleLowerCase() === member.name.toLocaleLowerCase()),
+      )
+      if (legacySponsor) {
+        member.sponsorMemberId = legacySponsor._id
+        changed = true
+      }
+    }
+
+    for (const member of group.members) {
+      const uniqueAwards = new Map<string, { referralMemberId: Types.ObjectId; points: number }>()
+      const existingAwards = member.pointAwards ?? []
+      for (const award of existingAwards) {
+        const referralId = award.referralMemberId.toString()
+        const points = award.points === 3 ? 30 : award.points === 2 ? 20 : award.points === 1 ? 10 : award.points
+        if (!uniqueAwards.has(referralId)) uniqueAwards.set(referralId, { referralMemberId: award.referralMemberId, points })
+        if (points !== award.points) changed = true
+      }
+      if (uniqueAwards.size !== existingAwards.length) changed = true
+      member.pointAwards.splice(0, member.pointAwards.length, ...uniqueAwards.values())
+    }
+
+    for (const referral of group.members) {
+      let ancestor = referral.sponsorMemberId ? group.members.id(referral.sponsorMemberId) : null
+      const visited = new Set<string>()
+      for (const points of [30, 20, 10]) {
+        if (!ancestor || visited.has(ancestor._id.toString())) break
+        visited.add(ancestor._id.toString())
+        const alreadyAwarded = ancestor.pointAwards.some(award => award.referralMemberId.toString() === referral._id.toString())
+        if (!alreadyAwarded) {
+          ancestor.pointAwards.push({ referralMemberId: referral._id, points })
+          changed = true
+        }
+        ancestor = ancestor.sponsorMemberId ? group.members.id(ancestor.sponsorMemberId) : null
+      }
+    }
+
+    for (const member of group.members) {
+      const total = member.pointAwards.reduce((sum, award) => sum + award.points, 0)
+      if (member.points !== total) {
+        member.points = total
+        changed = true
+      }
+    }
+    if (changed) await group.save()
+  }
+}
+
 async function initializeDatabase() {
   await mongoose.connect(process.env.MONGODB_URI!, { serverSelectionTimeoutMS: 10000 })
   const indexes = await Group.collection.indexes()
@@ -114,6 +171,7 @@ async function initializeDatabase() {
     { $or: [{ token: { $exists: true } }, { invitationEnabled: { $exists: true } }] },
     { $unset: { token: '', invitationEnabled: '' } },
   )
+  await backfillReferralPoints()
 
   const adminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase()
   const adminPassword = process.env.ADMIN_PASSWORD
@@ -286,9 +344,10 @@ function groupDto(group: InstanceType<typeof Group>) {
       id: member._id.toString(),
       name: member.name,
       phone: member.phone,
-      ranks: member.ranks,
+      points: member.points ?? 0,
+      joinedAt: member.createdAt?.toISOString?.() ?? new Date(0).toISOString(),
+      sponsorMemberId: member.sponsorMemberId?.toString() ?? null,
       sponsorMemberNames: member.sponsorMemberNames ?? [],
-      manualRank: member.manualRank ?? null,
       isSystemMember: member.isSystemMember ?? false,
     })),
     winnerDraft: group.winnerDraft ? {
@@ -315,13 +374,12 @@ function groupDto(group: InstanceType<typeof Group>) {
 function ensureAltraverseMember(group: InstanceType<typeof Group>) {
   let member = group.members.find(item => item.isSystemMember || item.name.toLocaleLowerCase() === 'altraverse')
   if (!member) {
-    group.members.unshift({ name: 'Altraverse', phone: '', ranks: [], sponsorMemberNames: [], manualRank: 1, isSystemMember: true })
+    group.members.unshift({ name: 'Altraverse', phone: '', sponsorMemberId: null, points: 0, sponsorMemberNames: [], isSystemMember: true })
     return true
   }
-  const changed = !member.isSystemMember || member.name !== 'Altraverse' || member.manualRank !== 1
+  const changed = !member.isSystemMember || member.name !== 'Altraverse'
   member.name = 'Altraverse'
   member.isSystemMember = true
-  member.manualRank = 1
   return changed
 }
 
@@ -534,7 +592,7 @@ app.get('/api/member/group', memberSession, async (_req, res) => {
   return res.json({
     ...publicGroupDto(group),
     latestWinner: publishedWinner ? winnerDto(group, publishedWinner) : null,
-    members: group.members.map(item => ({ id: item._id.toString(), name: item.name, ranks: item.ranks, sponsorMemberNames: item.sponsorMemberNames ?? [], manualRank: item.manualRank ?? null, isSystemMember: item.isSystemMember ?? false })),
+    members: group.members.map(item => ({ id: item._id.toString(), name: item.name, points: item.points ?? 0, joinedAt: item.createdAt?.toISOString?.() ?? new Date(0).toISOString(), sponsorMemberId: item.sponsorMemberId?.toString() ?? null, sponsorMemberNames: item.sponsorMemberNames ?? [], isSystemMember: item.isSystemMember ?? false })),
   })
 })
 
@@ -556,7 +614,7 @@ app.get('/api/member/session', async (req, res) => {
           const publishedWinner = [...group.winners].filter(winner => winner.monthNumber === currentGroupMonthNumber(group)).sort((a,b)=>b.publishedAt.getTime()-a.publishedAt.getTime())[0]
           return publishedWinner ? winnerDto(group, publishedWinner) : null
         })(),
-        members: group.members.map(item => ({ id: item._id.toString(), name: item.name, ranks: item.ranks, sponsorMemberNames: item.sponsorMemberNames ?? [], manualRank: item.manualRank ?? null, isSystemMember: item.isSystemMember ?? false })),
+        members: group.members.map(item => ({ id: item._id.toString(), name: item.name, points: item.points ?? 0, joinedAt: item.createdAt?.toISOString?.() ?? new Date(0).toISOString(), sponsorMemberId: item.sponsorMemberId?.toString() ?? null, sponsorMemberNames: item.sponsorMemberNames ?? [], isSystemMember: item.isSystemMember ?? false })),
       },
     })
   } catch {
@@ -771,7 +829,7 @@ app.post('/api/groups', async (req: AuthRequest, res) => {
     adminId: req.auth?.userId,
     passwordLookup: groupPasswordLookup(groupPassword),
     ...encryptGroupPassword(groupPassword),
-    members: [{ name: 'Altraverse', phone: '', ranks: [], sponsorMemberNames: [], manualRank: 1, isSystemMember: true }],
+    members: [{ name: 'Altraverse', phone: '', sponsorMemberId: null, points: 0, sponsorMemberNames: [], isSystemMember: true }],
   })
   return res.status(201).json(groupDto(group))
 })
@@ -820,12 +878,26 @@ app.post('/api/groups/:id/members', async (req: AuthRequest, res) => {
   const name = typeof req.body.name === 'string' ? req.body.name.trim() : ''
   const phone = typeof req.body.phone === 'string' ? req.body.phone.trim() : ''
   const sponsorMemberId = typeof req.body.sponsorMemberId === 'string' ? req.body.sponsorMemberId : ''
-  const manualRank = req.body.manualRank ?? null
   const sponsor = sponsorMemberId ? group.members.id(sponsorMemberId) : null
   if (name.toLocaleLowerCase() === 'altraverse') return res.status(409).json({ error: 'Altraverse is reserved as the default group member' })
-  if (!name || name.length > 120 || phone.length > 40 || (sponsorMemberId && !sponsor) || (manualRank !== null && (!Number.isInteger(manualRank) || manualRank < 1 || manualRank > 999999))) return res.status(400).json({ error: 'Enter valid member details, a valid Referred By member, and an optional positive whole-number rank' })
-  group.members.push({ name, phone, ranks: [], sponsorMemberNames: [], manualRank })
+  if (!name || name.length > 120 || phone.length > 40 || (sponsorMemberId && !sponsor)) return res.status(400).json({ error: 'Enter valid member details and a valid Referred By member' })
+  // Backfill parent IDs for legacy relationships, which were stored as the sponsor's child-name list.
+  for (const child of group.members) if (!child.sponsorMemberId) {
+    const legacyParent = group.members.find(candidate => candidate.sponsorMemberNames.some(childName => childName.toLocaleLowerCase() === child.name.toLocaleLowerCase()))
+    if (legacyParent) child.sponsorMemberId = legacyParent._id
+  }
+  const newMember = group.members.create({ name, phone, sponsorMemberId: sponsor?._id ?? null, points: 0, sponsorMemberNames: [] })
+  group.members.push(newMember)
   if (sponsor && !sponsor.sponsorMemberNames.some(sponsoredName => sponsoredName.toLocaleLowerCase() === name.toLocaleLowerCase())) sponsor.sponsorMemberNames.push(name)
+  let ancestor = sponsor
+  for (const award of [30, 20, 10]) {
+    if (!ancestor) break
+    if (!ancestor.pointAwards.some(item => item.referralMemberId.toString() === newMember._id.toString())) {
+      ancestor.pointAwards.push({ referralMemberId: newMember._id, points: award })
+      ancestor.points = (ancestor.points ?? 0) + award
+    }
+    ancestor = ancestor.sponsorMemberId ? group.members.id(ancestor.sponsorMemberId) : null
+  }
   await group.save()
   return res.status(201).json(groupDto(group))
 })
@@ -840,21 +912,19 @@ app.patch('/api/groups/:id/members/:memberId', async (req: AuthRequest, res) => 
     if (phone.length > 40) return res.status(400).json({ error: 'Enter a valid phone number' })
     member.name = 'Altraverse'
     member.phone = phone
-    member.manualRank = 1
     await group.save()
     return res.json(groupDto(group))
   }
   const name = typeof req.body.name === 'string' ? req.body.name.trim() : ''
   const phone = typeof req.body.phone === 'string' ? req.body.phone.trim() : ''
   const sponsorMemberId = typeof req.body.sponsorMemberId === 'string' ? req.body.sponsorMemberId : ''
-  const manualRank = req.body.manualRank ?? null
   const sponsor = sponsorMemberId ? group.members.id(sponsorMemberId) : null
-  if (!name || name.toLocaleLowerCase() === 'altraverse' || name.length > 120 || phone.length > 40 || sponsorMemberId === member._id.toString() || (sponsorMemberId && !sponsor) || (manualRank !== null && (!Number.isInteger(manualRank) || manualRank < 1 || manualRank > 999999))) return res.status(400).json({ error: 'Enter valid member details, a valid Referred By member, and an optional positive whole-number rank' })
+  if (!name || name.toLocaleLowerCase() === 'altraverse' || name.length > 120 || phone.length > 40 || sponsorMemberId === member._id.toString() || (sponsorMemberId && !sponsor)) return res.status(400).json({ error: 'Enter valid member details and a valid Referred By member' })
   const previousName = member.name
   for (const item of group.members) item.sponsorMemberNames = item.sponsorMemberNames.filter(sponsoredName => sponsoredName.toLocaleLowerCase() !== previousName.toLocaleLowerCase())
   member.name = name
   member.phone = phone
-  member.manualRank = manualRank
+  member.sponsorMemberId = sponsor?._id ?? null
   if (sponsor && !sponsor.sponsorMemberNames.some(sponsoredName => sponsoredName.toLocaleLowerCase() === name.toLocaleLowerCase())) sponsor.sponsorMemberNames.push(name)
   await group.save()
   return res.json(groupDto(group))
@@ -870,21 +940,6 @@ app.delete('/api/groups/:id/members/:memberId', async (req: AuthRequest, res) =>
   const removedName = member.name.toLocaleLowerCase()
   for (const item of group.members) item.sponsorMemberNames = item.sponsorMemberNames.filter(sponsoredName => sponsoredName.toLocaleLowerCase() !== removedName)
   member.deleteOne()
-  await group.save()
-  return res.json(groupDto(group))
-})
-
-app.put('/api/groups/:id/members/:memberId/ranks', async (req: AuthRequest, res) => {
-  const group = await ownedGroup(req, res)
-  if (!group) return
-  const member = group.members.id(routeParam(req, 'memberId'))
-  const ranks: unknown = req.body.ranks
-  if (!member) return res.status(404).json({ error: 'Member not found' })
-  if (member.isSystemMember) return res.status(403).json({ error: 'The default Altraverse member rank is fixed at 1' })
-  if (!Array.isArray(ranks) || ranks.some(rank => !Number.isInteger(rank) || rank < 1 || rank > 120)) {
-    return res.status(400).json({ error: 'Ranks must be whole numbers from 1 to 120' })
-  }
-  member.ranks = [...new Set(ranks as number[])].sort((a, b) => a - b)
   await group.save()
   return res.json(groupDto(group))
 })
