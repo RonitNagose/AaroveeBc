@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   CalendarDays, Check, ChevronRight, ClipboardList, Edit3, Eye, EyeOff,
   ExternalLink, KeyRound, LayoutDashboard, LockKeyhole, LogOut, Menu, Plus, Search, Trophy,
-  Trash2, UserRoundPlus, Users, X
+  Loader2, Trash2, UserRoundPlus, Users, X
 } from 'lucide-react'
 import { api, type AdminUser, type BCGroup, type Member } from './lib/api'
 
@@ -83,6 +83,7 @@ export default function App() {
   const [activeTab,setActiveTab] = useState('Overview')
   const [modal,setModal] = useState<'create'|'edit'|'member'|'delete'|'password'|null>(null)
   const [memberToEdit,setMemberToEdit] = useState<Member|null>(null)
+  const [memberSaveState,setMemberSaveState] = useState<'idle'|'saving'|'done'>('idle')
   const [search,setSearch] = useState('')
   const [toast,setToast] = useState('')
   const [mobileNav,setMobileNav] = useState(false)
@@ -123,13 +124,18 @@ export default function App() {
   const deleteGroup=async()=>{if(!selected)return;try{await api.deleteGroup(selected.id);setGroups(gs=>gs.filter(g=>g.id!==selected.id));setModal(null);setView('dashboard');notify('Group deleted')}catch(error){notify(error instanceof Error?error.message:'Could not delete group')}}
   const saveMember=async(event:React.FormEvent<HTMLFormElement>)=>{
     event.preventDefault();if(!selected)return
+    if(memberSaveState!=='idle')return
     const data=new FormData(event.currentTarget), name=memberToEdit?.isSystemMember?'Altraverse':String(data.get('name')).trim(), phone=String(data.get('phone')||''), sponsorMemberId=String(data.get('sponsorMemberId')||'')
     if(!name)return
+    if(!memberToEdit?.isSystemMember&&!sponsorMemberId){notify('Select who referred this member');return}
+    setMemberSaveState('saving')
     try {
       const updated=memberToEdit?await api.updateMember(selected.id,memberToEdit.id,{name,phone,sponsorMemberId}):await api.createMember(selected.id,{name,phone,sponsorMemberId})
       setGroups(gs=>gs.map(g=>g.id===selected.id?updated:g))
-      setModal(null);setMemberToEdit(null);notify(memberToEdit?'Member updated':'Member added')
-    }catch(error){notify(error instanceof Error?error.message:'Could not save member')}
+      setMemberSaveState('done');notify(memberToEdit?'Member updated':'Member added')
+      await new Promise(resolve=>window.setTimeout(resolve,800))
+      setModal(null);setMemberToEdit(null);setMemberSaveState('idle')
+    }catch(error){setMemberSaveState('idle');notify(error instanceof Error?error.message:'Could not save member')}
   }
   const removeMember=async(memberId:string)=>{try{const updated=await api.deleteMember(selectedId,memberId);setGroups(gs=>gs.map(g=>g.id===selectedId?updated:g));notify('Member removed')}catch(error){notify(error instanceof Error?error.message:'Could not remove member')}}
   const selectWinnerDraft=async(memberId:string)=>{
@@ -239,8 +245,8 @@ export default function App() {
             </div>
             <div className="mt-6 flex flex-wrap gap-1 border-t border-[#edf0f4] pt-3">{['Overview','Members','Winner Management','Rules','Settings'].map(tab=><button key={tab} onClick={()=>setActiveTab(tab)} className={`rounded-md px-3 py-2 text-sm ${activeTab===tab?'bg-[#eef0ff] font-semibold text-[#6264df]':'text-[#7e8797] hover:text-[#172033]'}`}>{tab}</button>)}</div>
           </div>
-          {activeTab==='Overview'&&<OverviewTab group={selected}/>}
-          {activeTab==='Members'&&<div className="mt-5 rounded-xl border border-[#e5e9f0] bg-white"><div className="flex items-center justify-between border-b border-[#edf0f4] p-5"><div><h3 className="font-bold">Group Members</h3><p className="mt-1 text-sm text-[#8a94a5]">{selected.members.length} members</p></div><button onClick={()=>{setMemberToEdit(null);setModal('member')}} className="flex h-10 items-center rounded-lg bg-[#6264df] px-3 text-sm font-semibold text-white"><UserRoundPlus size={16} className="mr-2"/>Add Member</button></div><MembersTable members={selected.members} winnerMemberIds={selected.excludedMemberIds??[]} onEdit={m=>{setMemberToEdit(m);setModal('member')}} onRemove={removeMember}/></div>}
+          {activeTab==='Overview'&&<OverviewTab group={selected} onPreview={()=>openMemberView(selected.id)}/>}
+          {activeTab==='Members'&&<div className="mt-5 rounded-xl border border-[#e5e9f0] bg-white"><div className="flex items-center justify-between border-b border-[#edf0f4] p-5"><div><h3 className="font-bold">Group Members</h3><p className="mt-1 text-sm text-[#8a94a5]">{selected.members.length} members</p></div><button onClick={()=>{setMemberToEdit(null);setMemberSaveState('idle');setModal('member')}} className="flex h-10 items-center rounded-lg bg-[#6264df] px-3 text-sm font-semibold text-white"><UserRoundPlus size={16} className="mr-2"/>Add Member</button></div><MembersTable members={selected.members} winnerMemberIds={selected.excludedMemberIds??[]} onEdit={m=>{setMemberToEdit(m);setMemberSaveState('idle');setModal('member')}} onRemove={removeMember}/></div>}
           {activeTab==='Winner Management'&&<WinnerManagementTab group={selected} onSelect={selectWinnerDraft} onSchedule={scheduleWinner} onCheckSchedule={checkWinnerSchedule} onCorrect={correctWinner} onRemoveWinner={removeWinner}/>}
           {activeTab==='Rules'&&<RulesTab group={selected} saving={rulesSaving} save={saveRules}/>}
           {activeTab==='Settings'&&<SettingsTab edit={()=>setModal('edit')} remove={()=>setModal('delete')} memberView={()=>openMemberView(selected.id)}/>}
@@ -256,7 +262,7 @@ export default function App() {
       {view!=='member'&&modal&&(
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#10182b]/40 p-4 backdrop-blur-[2px]" onMouseDown={e=>e.target===e.currentTarget&&setModal(null)}>
           {modal==='delete'?<div className="w-full max-w-[420px] rounded-2xl bg-white p-6 shadow-xl"><div className="mb-4 flex h-11 w-11 items-center justify-center rounded-full bg-red-50 text-red-600"><Trash2 size={20}/></div><h2 className="text-lg font-bold">Delete {selected?.name}?</h2><p className="mt-2 text-sm text-[#7d8798]">This permanently removes the group and all its member information.</p><div className="mt-6 flex justify-end gap-2"><button onClick={()=>setModal(null)} className="h-10 rounded-lg border border-[#dde2ea] px-4 text-sm">Cancel</button><button onClick={deleteGroup} className="h-10 rounded-lg bg-red-600 px-4 text-sm font-semibold text-white">Delete Group</button></div></div>
-          :modal==='member'?<form onSubmit={saveMember} className="max-h-[90vh] w-full max-w-[460px] overflow-y-auto rounded-2xl bg-white p-6 shadow-xl"><div className="mb-5 flex items-center justify-between"><h2 className="text-lg font-bold">{memberToEdit?'Edit member':'Add member'}</h2><button type="button" onClick={()=>setModal(null)}><X size={20}/></button></div><label className="mb-2 block text-sm font-semibold">Member name</label><input required name="name" defaultValue={memberToEdit?.name} placeholder="Enter member name" disabled={memberToEdit?.isSystemMember} className="h-11 w-full rounded-lg border border-[#dde2ea] px-3 text-sm outline-none focus:border-[#6264df] disabled:bg-[#f7f8fa]"/><label className="mb-2 mt-4 block text-sm font-semibold">Phone number <span className="font-normal text-[#9aa3b2]">(optional)</span></label><input name="phone" defaultValue={memberToEdit?.phone} placeholder="+91 98765 43210" className="h-11 w-full rounded-lg border border-[#dde2ea] px-3 text-sm outline-none focus:border-[#6264df]"/>{!memberToEdit?.isSystemMember&&<SponsorMembersInput key={memberToEdit?.id??'new-member'} members={selected?.members??[]} currentMemberId={memberToEdit?.id} initialSponsorId={selected?.members.find(member=>member.id!==memberToEdit?.id&&member.sponsorMemberNames?.includes(memberToEdit?.name??''))?.id}/>}<div className="mt-6 flex justify-end gap-2"><button type="button" onClick={()=>setModal(null)} className="h-10 rounded-lg border border-[#dde2ea] px-4 text-sm">Cancel</button><button className="h-10 rounded-lg bg-[#6264df] px-4 text-sm font-semibold text-white">{memberToEdit?'Save Changes':'Add Member'}</button></div></form>
+          :modal==='member'?<form onSubmit={saveMember} className="max-h-[90vh] w-full max-w-[460px] overflow-y-auto rounded-2xl bg-white p-6 shadow-xl"><div className="mb-5 flex items-center justify-between"><h2 className="text-lg font-bold">{memberToEdit?'Edit member':'Add member'}</h2><button type="button" disabled={memberSaveState==='saving'} onClick={()=>setModal(null)}><X size={20}/></button></div><label className="mb-2 block text-sm font-semibold">Member name</label><input required name="name" defaultValue={memberToEdit?.name} placeholder="Enter member name" disabled={memberToEdit?.isSystemMember||memberSaveState==='saving'} className="h-11 w-full rounded-lg border border-[#dde2ea] px-3 text-sm outline-none focus:border-[#6264df] disabled:bg-[#f7f8fa]"/><label className="mb-2 mt-4 block text-sm font-semibold">Phone number <span className="font-normal text-[#9aa3b2]">(optional)</span></label><input name="phone" defaultValue={memberToEdit?.phone} placeholder="+91 98765 43210" disabled={memberSaveState==='saving'} className="h-11 w-full rounded-lg border border-[#dde2ea] px-3 text-sm outline-none focus:border-[#6264df] disabled:bg-[#f7f8fa]"/>{!memberToEdit?.isSystemMember&&<SponsorMembersInput key={memberToEdit?.id??'new-member'} members={selected?.members??[]} currentMemberId={memberToEdit?.id} initialSponsorId={memberToEdit?.sponsorMemberId??selected?.members.find(member=>member.id!==memberToEdit?.id&&member.sponsorMemberNames?.includes(memberToEdit?.name??''))?.id}/>}<div className="mt-6 flex justify-end gap-2"><button type="button" disabled={memberSaveState==='saving'} onClick={()=>setModal(null)} className="h-10 rounded-lg border border-[#dde2ea] px-4 text-sm disabled:opacity-50">Cancel</button><button type="submit" disabled={memberSaveState==='saving'||memberSaveState==='done'} className="flex h-10 min-w-32 items-center justify-center gap-2 rounded-lg bg-[#6264df] px-4 text-sm font-semibold text-white disabled:opacity-80">{memberSaveState==='saving'?<><Loader2 size={16} className="animate-spin"/>{memberToEdit?'Saving…':'Adding…'}</>:memberSaveState==='done'?'Done':memberToEdit?'Save Changes':'Add Member'}</button></div></form>
           :modal==='password'?<PasswordForm onSubmit={changePassword} onClose={()=>setModal(null)}/>
           :<GroupForm existing={modal==='edit'?selected:undefined} onSubmit={saveGroup} onClose={()=>setModal(null)} />}
         </div>
@@ -308,7 +314,7 @@ function SponsorMembersInput({initialSponsorId,members,currentMemberId}:{initial
   const [isOpen,setIsOpen]=useState(false)
   const matches=members.filter(member=>member.id!==currentMemberId&&(!draft.trim()||member.name.toLocaleLowerCase().includes(draft.trim().toLocaleLowerCase())))
   return <div className="mt-4">
-    <label htmlFor="sponsor-member-entry" className="mb-2 block text-sm font-semibold">Referred By</label>
+    <label htmlFor="sponsor-member-entry" className="mb-2 block text-sm font-semibold">Referred By <span className="text-red-500">*</span></label>
     <div className="relative">{!sponsorId?<>
       <input id="sponsor-member-entry" value={draft} onFocus={()=>setIsOpen(true)} onChange={event=>{setDraft(event.target.value);setIsOpen(true)}} onKeyDown={event=>{if(event.key==='Escape')setIsOpen(false);if(event.key==='Enter'&&isOpen&&matches.length){event.preventDefault();setSponsorId(matches[0].id);setDraft('');setIsOpen(false)}}} maxLength={120} placeholder="Search existing members" autoComplete="off" className="h-11 w-full rounded-lg border border-[#dde2ea] px-3 text-sm outline-none focus:border-[#6264df]"/>
       {isOpen&&<ul className="absolute z-20 mt-1 max-h-40 w-full overflow-y-auto rounded-lg border border-[#dde2ea] bg-white py-1 shadow-lg">{matches.length>0?matches.map(member=><li key={member.id}><button type="button" onClick={()=>{setSponsorId(member.id);setDraft('');setIsOpen(false)}} className="w-full px-3 py-2 text-left text-sm hover:bg-[#f5f7fb]">{member.name}</button></li>):<li className="px-3 py-2 text-sm text-[#8a94a5]">{members.length===0?'No existing members in this group yet.':'No matching members.'}</li>}</ul>}
@@ -438,21 +444,11 @@ function WinnerManagementTab({group,onSelect,onSchedule,onCheckSchedule,onCorrec
   </div>
 }
 
-function OverviewTab({group}:{group:BCGroup}) {
-  return <div className="mt-5 grid gap-5 lg:grid-cols-3"><div className="rounded-xl border border-[#e5e9f0] bg-white p-5 lg:col-span-2"><h3 className="font-bold">Timeline</h3><p className="mt-1 text-sm text-[#8a94a5]">{group.duration} month committee schedule</p><Timeline group={group}/></div><div className="rounded-xl border border-[#e5e9f0] bg-white p-5"><h3 className="font-bold">Group summary</h3><div className="mt-5 space-y-4"><Summary icon="₹" label="Participation amount" value={formatAmount(group.amount)}/><Summary icon="₹" label="Winning price" value={formatAmount(group.winningAmount)}/><Summary icon="M" label="Total members" value={String(group.members.length)}/></div></div></div>
+function OverviewTab({group,onPreview}:{group:BCGroup;onPreview():void}) {
+  return <div className="mt-5 grid gap-5 lg:grid-cols-3"><button onClick={onPreview} className="group flex min-h-56 items-center justify-between rounded-xl border border-[#dfe2fb] bg-[linear-gradient(135deg,#fff,#f4f5ff)] p-7 text-left shadow-[0_2px_12px_rgba(16,24,43,.03)] transition hover:border-[#c9cbfa] hover:shadow-[0_8px_24px_rgba(70,75,160,.10)] sm:p-9 lg:col-span-2"><span><span className="mb-5 flex h-14 w-14 items-center justify-center rounded-2xl bg-[#6264df] text-white shadow-lg shadow-[#6264df]/20"><ExternalLink size={25}/></span><span className="block text-xl font-bold text-[#202a3e] sm:text-2xl">Preview member view</span><span className="mt-2 block text-sm text-[#7d8798]">See how members experience {group.name}.</span></span><ChevronRight size={24} className="ml-4 shrink-0 text-[#6264df] transition-transform group-hover:translate-x-1"/></button><div className="rounded-xl border border-[#e5e9f0] bg-white p-5"><h3 className="font-bold">Group summary</h3><div className="mt-5 space-y-4"><Summary icon="₹" label="Participation amount" value={formatAmount(group.amount)}/><Summary icon="₹" label="Winning price" value={formatAmount(group.winningAmount)}/><Summary icon="M" label="Total members" value={String(group.members.length)}/></div></div></div>
 }
 function Summary({icon,label,value}:{icon:string,label:string,value:string}) {
   return <div className="flex items-center"><div className="mr-3 flex h-9 w-9 items-center justify-center rounded-lg bg-[#f1f2ff] text-sm font-bold text-[#6264df]">{icon}</div><div><p className="text-xs text-[#98a1b1]">{label}</p><p className="mt-0.5 font-semibold">{value}</p></div></div>
-}
-function Timeline({group}:{group:BCGroup}) {
-  const start=new Date(`${group.startDate}T12:00:00`)
-  const [now]=useState(()=>new Date())
-  const startOffset=(now.getFullYear()-start.getFullYear())*12+(now.getMonth()-start.getMonth())
-  return <div className="mt-5 grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-4">{Array.from({length:group.duration},(_,i)=>{
-    const d=new Date(start);d.setMonth(start.getMonth()+i)
-    const state=i<startOffset?'completed':i===startOffset?'current':'upcoming'
-    return <div key={i} className={`rounded-lg border p-3 ${state==='current'?'border-[#6264df] bg-[#f5f6ff]':state==='completed'?'border-[#dcefe6] bg-[#f7fcf9]':'border-[#edf0f4]'}`}><div className="flex items-center justify-between"><span className="text-xs text-[#929bab]">Month {i+1}</span>{state==='completed'&&<Check size={13} className="text-emerald-500"/>}{state==='current'&&<span className="h-2 w-2 rounded-full bg-[#6264df]"/>}</div><p className="mt-1 text-sm font-semibold">{d.toLocaleDateString('en-IN',{month:'short'})}</p></div>
-  })}</div>
 }
 function RulesTab({group,saving,save}:{group:BCGroup,saving:boolean,save(rules:string[]):void}) {
   const [rules,setRules]=useState<string[]>(group.rules||[])
