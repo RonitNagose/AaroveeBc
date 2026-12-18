@@ -18,6 +18,7 @@ const adminCookieName = 'aarovee_admin_session'
 const memberCookieName = 'aarovee_member_session'
 const groupPasswordKey = Buffer.from(process.env.GROUP_PASSWORD_ENCRYPTION_KEY ?? '', 'base64')
 let databaseConnection: Promise<void> | null = null
+let winnerScheduleWork: Promise<void> | null = null
 
 if (!process.env.MONGODB_URI) throw new Error('MONGODB_URI is required')
 if (!jwtSecret || jwtSecret.length < 32) throw new Error('JWT_SECRET must be at least 32 characters')
@@ -86,6 +87,7 @@ const groupSchema = new Schema({
   passwordVersion: { type: Number, default: 1 },
   members: { type: [memberSchema], default: [] },
   winnerDraft: { type: winnerDraftSchema, default: undefined },
+  winnerScheduleAt: { type: Date, default: undefined },
   activeWinnerSpin: { type: winnerSpinSchema, default: undefined },
   winners: { type: [groupWinnerSchema], default: [] },
   winnerCorrections: { type: [winnerCorrectionSchema], default: [] },
@@ -151,7 +153,7 @@ app.use(cors({ origin: (process.env.CORS_ORIGIN || 'http://localhost:5173').spli
 app.use(cookieParser())
 app.use(express.json({ limit: '100kb' }))
 app.use('/api', (_req, _res, next) => {
-  connectToDatabase().then(() => next()).catch(next)
+  connectToDatabase().then(() => processWinnerSchedules()).then(() => next()).catch(next)
 })
 
 function authenticate(req: AuthRequest, res: Response, next: NextFunction) {
@@ -301,6 +303,7 @@ function groupDto(group: InstanceType<typeof Group>) {
       startedAt: group.activeWinnerSpin.startedAt.toISOString(),
       durationMs: group.activeWinnerSpin.durationMs,
     } : null,
+    winnerScheduleAt: group.winnerScheduleAt?.toISOString() ?? null,
     winners,
     winnerCorrections,
     excludedMemberIds,
@@ -341,9 +344,12 @@ function winnerDto(group: InstanceType<typeof Group>, winner: InstanceType<typeo
 }
 
 function currentGroupMonthNumber(group: InstanceType<typeof Group>) {
+  return groupMonthNumberAt(group, new Date())
+}
+
+function groupMonthNumberAt(group: InstanceType<typeof Group>, date: Date) {
   const start = new Date(`${group.startDate}T00:00:00.000Z`)
-  const now = new Date()
-  const elapsed = (now.getUTCFullYear() - start.getUTCFullYear()) * 12 + now.getUTCMonth() - start.getUTCMonth() + 1
+  const elapsed = (date.getUTCFullYear() - start.getUTCFullYear()) * 12 + date.getUTCMonth() - start.getUTCMonth() + 1
   return Math.max(1, Math.min(group.duration, elapsed))
 }
 
@@ -358,7 +364,6 @@ async function finishWinnerSpin(group: InstanceType<typeof Group>) {
   const updated = await Group.findOneAndUpdate({
     _id: group._id,
     'activeWinnerSpin.spinId': spin.spinId,
-    'winners.monthNumber': { $ne: spin.monthNumber },
   }, {
     $push: { winners: { memberId: spin.memberId, name: spin.name, monthNumber: spin.monthNumber, status: 'published', publishedAt: new Date() } },
     $unset: { activeWinnerSpin: 1, winnerDraft: 1 },
@@ -366,6 +371,39 @@ async function finishWinnerSpin(group: InstanceType<typeof Group>) {
   if (updated) return updated
   const latest = await Group.findById(group._id).select('+passwordIv +passwordAuthTag +passwordCiphertext +passwordLookup')
   return latest ?? group
+}
+
+async function processWinnerSchedules() {
+  if (winnerScheduleWork) return winnerScheduleWork
+  winnerScheduleWork = (async () => {
+    const now = new Date()
+    const due = await Group.find({ winnerScheduleAt: { $lte: now }, 'winnerDraft.memberId': { $exists: true }, activeWinnerSpin: { $exists: false } })
+    await Promise.all(due.map(async group => {
+      const draft = group.winnerDraft
+      const scheduledAt = group.winnerScheduleAt
+      if (!draft || !scheduledAt) return
+      await Group.findOneAndUpdate({
+        _id: group._id,
+        'winnerDraft.memberId': draft.memberId,
+        winnerScheduleAt: scheduledAt,
+        activeWinnerSpin: { $exists: false },
+      }, {
+        $set: { activeWinnerSpin: {
+          spinId: randomBytes(12).toString('hex'),
+          memberId: draft.memberId,
+          name: draft.name,
+          monthNumber: draft.monthNumber,
+          startedAt: scheduledAt,
+          durationMs: 10000,
+        } },
+        $unset: { winnerDraft: 1, winnerScheduleAt: 1 },
+      })
+    }))
+
+    const active = await Group.find({ 'activeWinnerSpin.startedAt': { $lte: new Date(Date.now() - 10000) } })
+    await Promise.all(active.map(group => finishWinnerSpin(group)))
+  })().finally(() => { winnerScheduleWork = null })
+  return winnerScheduleWork
 }
 
 function publicGroupDto(group: InstanceType<typeof Group>) {
@@ -389,6 +427,7 @@ function publicGroupDto(group: InstanceType<typeof Group>) {
       startedAt: group.activeWinnerSpin.startedAt.toISOString(),
       durationMs: group.activeWinnerSpin.durationMs,
     } : null,
+    winnerScheduleAt: group.winnerScheduleAt?.toISOString() ?? null,
     memberCount: group.members.length,
     excludedMemberIds: [...new Set([
       ...group.winners.map(winner => winner.memberId.toString()),
@@ -539,8 +578,8 @@ app.put('/api/groups/:id/winner-draft', async (req: AuthRequest, res) => {
     return res.status(409).json({ error: 'This member has already won in this group' })
   }
   const monthNumber = currentGroupMonthNumber(group)
-  if (group.winners.some(winner => winner.monthNumber === monthNumber)) {
-    return res.status(409).json({ error: 'This month’s winner has already been published' })
+  if (group.winnerScheduleAt && groupMonthNumberAt(group, group.winnerScheduleAt) !== monthNumber) {
+    return res.status(409).json({ error: 'The scheduled spin is for a different group month. Update the schedule first.' })
   }
 
   const updated = await Group.findOneAndUpdate({
@@ -549,13 +588,41 @@ app.put('/api/groups/:id/winner-draft', async (req: AuthRequest, res) => {
     members: { $elemMatch: { _id: member._id } },
     'winners.memberId': { $ne: member._id },
     'winnerCorrections.toMemberId': { $ne: member._id },
-    'winners.monthNumber': { $ne: monthNumber },
   }, {
     $set: { winnerDraft: { memberId: member._id, name: member.name, monthNumber } },
   }, { new: true, runValidators: true })
     .select('+passwordIv +passwordAuthTag +passwordCiphertext +passwordLookup')
 
   if (!updated) return res.status(409).json({ error: 'Winner eligibility changed. Refresh and choose an eligible member.' })
+  return res.json(groupDto(updated))
+})
+
+app.put('/api/groups/:id/winner-schedule', async (req: AuthRequest, res) => {
+  const group = await ownedGroup(req, res)
+  if (!group) return
+  if (group.activeWinnerSpin) return res.status(409).json({ error: 'A live winner spin is already in progress' })
+  if (req.body.scheduledAt === null) {
+    const updated = await Group.findOneAndUpdate({ _id: group._id, adminId: req.auth?.userId, activeWinnerSpin: { $exists: false } }, {
+      $unset: { winnerScheduleAt: 1 },
+    }, { new: true, runValidators: true }).select('+passwordIv +passwordAuthTag +passwordCiphertext +passwordLookup')
+    if (!updated) return res.status(409).json({ error: 'The group changed. Refresh and try again.' })
+    return res.json(groupDto(updated))
+  }
+  const scheduledAtValue = typeof req.body.scheduledAt === 'string' ? req.body.scheduledAt : ''
+  const scheduledAt = new Date(scheduledAtValue)
+  if (!scheduledAtValue || !Number.isFinite(scheduledAt.getTime()) || scheduledAt.getTime() <= Date.now()) {
+    return res.status(400).json({ error: 'Choose a future date and time for the winner spin' })
+  }
+  if (groupMonthNumberAt(group, scheduledAt) !== currentGroupMonthNumber(group)) {
+    return res.status(400).json({ error: 'Schedule the spin within the current group month' })
+  }
+  const updated = await Group.findOneAndUpdate({
+    _id: group._id,
+    adminId: req.auth?.userId,
+    activeWinnerSpin: { $exists: false },
+  }, { $set: { winnerScheduleAt: scheduledAt } }, { new: true, runValidators: true })
+    .select('+passwordIv +passwordAuthTag +passwordCiphertext +passwordLookup')
+  if (!updated) return res.status(409).json({ error: 'The group changed. Refresh and schedule again.' })
   return res.json(groupDto(updated))
 })
 
@@ -571,7 +638,6 @@ app.post('/api/groups/:id/winner-spin', async (req: AuthRequest, res) => {
   if (!member) return res.status(409).json({ error: 'The selected member is no longer in this group' })
   if (draft.monthNumber !== monthNumber) return res.status(409).json({ error: 'This draft is for a different month. Choose the winner again.' })
   if (memberHasWon(group, memberId)) return res.status(409).json({ error: 'This member has already won in this group' })
-  if (group.winners.some(winner => winner.monthNumber === monthNumber)) return res.status(409).json({ error: 'This month’s winner has already been published' })
   group.activeWinnerSpin = { spinId: randomBytes(12).toString('hex'), memberId: member._id, name: member.name, monthNumber, startedAt: new Date(), durationMs: 10000 }
   await group.save()
   return res.json(groupDto(group))
@@ -851,6 +917,8 @@ app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
 
 async function start() {
   await connectToDatabase()
+  const scheduleTimer = setInterval(() => { void processWinnerSchedules().catch(error => console.error(`Winner schedule processing failed: ${error instanceof Error ? error.name : 'unknown error'}`)) }, 500)
+  scheduleTimer.unref()
   const server = app.listen(port, () => console.info(`BC API listening on port ${port}`))
   const shutdown = () => {
     server.close(() => {

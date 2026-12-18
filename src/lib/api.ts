@@ -23,6 +23,7 @@ export type BCGroup = {
   currentMonthNumber?: number
   winnerDraft?: { memberId: string; name: string; monthNumber: number } | null
   activeWinnerSpin?: WinnerSpin | null
+  winnerScheduleAt?: string | null
   winners?: GroupWinner[]
   currentWinner?: GroupWinner | null
   latestWinner?: (Pick<GroupWinner, 'name' | 'monthNumber' | 'publishedAt'> & Partial<Pick<GroupWinner, 'id' | 'memberId'>>) | null
@@ -44,6 +45,8 @@ export class ApiError extends Error {
     this.status = status
   }
 }
+
+
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const response = await fetch(`/api${path}`, {
@@ -98,10 +101,12 @@ export const api = {
     request<BCGroup>(`/groups/${groupId}/members/${memberId}/ranks`, { method: 'PUT', body: JSON.stringify({ ranks }) }),
   selectWinner: (groupId: string, memberId: string) =>
     request<BCGroup>(`/groups/${groupId}/winner-draft`, { method: 'PUT', body: JSON.stringify({ memberId }) }),
-  publishWinner: (groupId: string) =>
-    request<BCGroup>(`/groups/${groupId}/winner-publish`, { method: 'POST' }),
+  scheduleWinner: (groupId: string, scheduledAt: string | null) =>
+    request<BCGroup>(`/groups/${groupId}/winner-schedule`, { method: 'PUT', body: JSON.stringify({ scheduledAt }) }),
   startWinnerSpin: (groupId: string) =>
     request<BCGroup>(`/groups/${groupId}/winner-spin`, { method: 'POST' }),
+  publishWinner: (groupId: string) =>
+    request<BCGroup>(`/groups/${groupId}/winner-publish`, { method: 'POST' }),
   correctWinner: (groupId: string, data: { winnerId: string; replacementMemberId: string; reason: string }) =>
     request<BCGroup>(`/groups/${groupId}/winner-correction`, { method: 'POST', body: JSON.stringify(data) }),
   deleteWinner: (groupId: string, winnerId: string) =>
