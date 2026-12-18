@@ -542,10 +542,10 @@ const wheelPalette=['#6d5ce8','#263765','#bd8b35','#493bb0','#182541','#8b70ed',
 function formatWinnerCountdown(milliseconds:number) {
   const seconds=Math.max(0,Math.ceil(milliseconds/1000))
   const days=Math.floor(seconds/86400),hours=Math.floor(seconds%86400/3600),minutes=Math.floor(seconds%3600/60),remainingSeconds=seconds%60
-  if(days>0)return `${days} day${days===1?'':'s'} ${hours} hour${hours===1?'':'s'} left`
-  if(hours>0)return `${hours} hour${hours===1?'':'s'} ${minutes} min left`
-  if(minutes>0)return `${minutes} min ${remainingSeconds} sec left`
-  return `${remainingSeconds} sec left`
+  if(days>0)return `${days} day${days===1?'':'s'} ${hours} hour${hours===1?'':'s'} ${minutes} min ${remainingSeconds} sec Left`
+  if(hours>0)return `${hours} hour${hours===1?'':'s'} ${minutes} min ${remainingSeconds} sec Left`
+  if(minutes>0)return `${minutes} min ${remainingSeconds} sec Left`
+  return `${remainingSeconds} sec Left`
 }
 function WinnerWheel({members,winner,spin,scheduledAt}:{members:Member[];winner:NonNullable<BCGroup['latestWinner']>|null|undefined;spin?:BCGroup['activeWinnerSpin'];scheduledAt?:string|null}) {
   const entries=members
@@ -610,7 +610,7 @@ function WinnerWheel({members,winner,spin,scheduledAt}:{members:Member[];winner:
           <button type="button" disabled className="wheel-center" aria-label="Winner wheel is locked"><LockKeyhole size={20} style={{transform:`rotate(${-landing}deg)`}} aria-hidden="true"/></button>
         </div>
       </div>
-      {scheduledRemaining!==null?<div className="mt-5 rounded-xl border border-[#f0d77d]/30 bg-white/[.07] px-4 py-3" aria-live="polite"><p className="text-[10px] font-bold uppercase tracking-[.2em] text-indigo-100/70">{scheduledRemaining>0?'Live winner spin starts in':'Live winner spin is starting now'}</p>{scheduledRemaining>0&&<p className="mt-1 text-xl font-extrabold text-[#f0d77d] sm:text-2xl">{formatWinnerCountdown(scheduledRemaining)}</p>}</div>:<p className="mt-4 text-xs text-indigo-100/70">{spinInProgress?'The wheel is spinning live. Watch for the winner.':spin?'The spin is complete. Revealing the winner…':winner?'This month’s winner has been announced.':'Stay tuned for this month’s winner announcement.'}</p>}
+      {scheduledRemaining!==null?<div className="mt-5 rounded-xl border border-[#f0d77d]/30 bg-white/[.07] px-4 py-3" aria-live="polite"><p className="text-[10px] font-bold uppercase tracking-[.2em] text-indigo-100/70">{scheduledRemaining>0?'Live winner spin starts in':'Live winner spin is starting now'}</p>{scheduledRemaining>0&&<><p className="mt-1 whitespace-nowrap text-[clamp(0.875rem,4.4vw,1.5rem)] font-extrabold text-[#f0d77d]">{formatWinnerCountdown(scheduledRemaining).replace(/ Left$/,'')}</p><p className="mt-1 text-[10px] font-bold uppercase tracking-[.2em] text-indigo-100/70">Left</p></>}</div>:<p className="mt-4 text-xs text-indigo-100/70">{spinInProgress?'The wheel is spinning live. Watch for the winner.':spin?'The spin is complete. Revealing the winner…':winner?'This month’s winner has been announced.':'Stay tuned for this month’s winner announcement.'}</p>}
       {winner&&!scheduledAt&&<div className="winner-reveal mt-6" aria-live="polite"><div className="winner-confetti" aria-hidden="true">{Array.from({length:28},(_,index)=><i key={index} style={{left:`${(index*37)%100}%`,animationDelay:`${(index%8)*.08}s`,background:['#f0d77d','#fff1b8','#a99cff','#f7f8ff'][index%4]}}/>)}</div><div className="relative z-10 mx-auto max-w-lg rounded-2xl border border-[#f0d77d]/40 bg-white/[.06] px-5 py-5 shadow-[0_0_35px_rgba(240,215,125,.12)] backdrop-blur-sm"><p className="text-sm font-black tracking-[.3em] text-[#f0d77d]">CONGRATULATIONS!</p><p className="mt-2 text-[11px] font-bold tracking-[.24em] text-indigo-100/70">THIS MONTH&apos;S WINNER</p><p className="mt-2 break-words text-3xl font-black text-white sm:text-4xl">{winner.name}</p></div></div>}
     </div>
   </section>
