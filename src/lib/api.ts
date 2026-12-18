@@ -1,7 +1,8 @@
 export type Member = {
   id: string
   name: string
-  points: number
+  points?: number
+  pointsReachedAt?: string | null
   joinedAt: string
   sponsorMemberId?: string | null
   sponsorMemberNames: string[]

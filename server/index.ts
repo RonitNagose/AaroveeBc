@@ -29,7 +29,8 @@ const memberSchema = new Schema({
   phone: { type: String, trim: true, maxlength: 40, default: '' },
   sponsorMemberId: { type: Schema.Types.ObjectId, default: null },
   points: { type: Number, min: 0, default: 0, validate: Number.isInteger },
-  pointAwards: { type: [{ referralMemberId: { type: Schema.Types.ObjectId, required: true }, points: { type: Number, required: true, min: 1, max: 30 } }], default: [] },
+  pointsReachedAt: { type: Date, default: null },
+  pointAwards: { type: [{ referralMemberId: { type: Schema.Types.ObjectId, required: true }, points: { type: Number, required: true, min: 1, max: 30 }, awardedAt: { type: Date, required: true, default: Date.now } }], default: [] },
   sponsorMemberNames: { type: [{ type: String, trim: true, maxlength: 120 }], default: [] },
   isSystemMember: { type: Boolean, default: false },
   // Retained for compatibility with data written by the earlier sponsor-count version.
@@ -105,7 +106,7 @@ const Group = mongoose.model('BCGroup', groupSchema)
 const User = mongoose.model('User', userSchema)
 
 function recalculateReferralPoints(group: InstanceType<typeof Group>) {
-  const awardsByMember = new Map<string, Array<{ referralMemberId: Types.ObjectId; points: number }>>()
+  const awardsByMember = new Map<string, Array<{ referralMemberId: Types.ObjectId; points: number; awardedAt: Date }>>()
   for (const member of group.members) awardsByMember.set(member._id.toString(), [])
 
   for (const referral of group.members) {
@@ -115,7 +116,7 @@ function recalculateReferralPoints(group: InstanceType<typeof Group>) {
       if (!ancestor || visited.has(ancestor._id.toString())) break
       const ancestorId = ancestor._id.toString()
       visited.add(ancestorId)
-      awardsByMember.get(ancestorId)?.push({ referralMemberId: referral._id, points })
+      awardsByMember.get(ancestorId)?.push({ referralMemberId: referral._id, points, awardedAt: referral.createdAt ?? new Date() })
       ancestor = ancestor.sponsorMemberId ? group.members.id(ancestor.sponsorMemberId) : null
     }
   }
@@ -125,6 +126,7 @@ function recalculateReferralPoints(group: InstanceType<typeof Group>) {
     member.pointAwards.splice(0, member.pointAwards.length)
     member.pointAwards.push(...awards)
     member.points = awards.reduce((total, award) => total + award.points, 0)
+    member.pointsReachedAt = awards.reduce<Date | null>((latest, award) => !latest || award.awardedAt > latest ? award.awardedAt : latest, null)
   }
 }
 
@@ -146,9 +148,10 @@ async function backfillReferralPoints() {
     }
 
     const previousTotals = group.members.map(member => member.points ?? 0)
-    const previousAwards = group.members.map(member => (member.pointAwards ?? []).map(award => `${award.referralMemberId}:${award.points}`).join(','))
+    const previousAwards = group.members.map(member => (member.pointAwards ?? []).map(award => `${award.referralMemberId}:${award.points}:${award.awardedAt?.toISOString?.() ?? ''}`).join(','))
+    const previousReachedAt = group.members.map(member => member.pointsReachedAt?.toISOString?.() ?? '')
     recalculateReferralPoints(group)
-    changed ||= group.members.some((member, index) => previousTotals[index] !== member.points || previousAwards[index] !== member.pointAwards.map(award => `${award.referralMemberId}:${award.points}`).join(','))
+    changed ||= group.members.some((member, index) => previousTotals[index] !== member.points || previousAwards[index] !== member.pointAwards.map(award => `${award.referralMemberId}:${award.points}:${award.awardedAt?.toISOString?.() ?? ''}`).join(',') || previousReachedAt[index] !== (member.pointsReachedAt?.toISOString?.() ?? ''))
     if (changed) await group.save()
   }
 }
@@ -338,6 +341,7 @@ function groupDto(group: InstanceType<typeof Group>) {
       name: member.name,
       phone: member.phone,
       points: member.points ?? 0,
+      pointsReachedAt: member.pointsReachedAt?.toISOString?.() ?? null,
       joinedAt: member.createdAt?.toISOString?.() ?? new Date(0).toISOString(),
       sponsorMemberId: member.sponsorMemberId?.toString() ?? null,
       sponsorMemberNames: member.sponsorMemberNames ?? [],
@@ -585,7 +589,7 @@ app.get('/api/member/group', memberSession, async (_req, res) => {
   return res.json({
     ...publicGroupDto(group),
     latestWinner: publishedWinner ? winnerDto(group, publishedWinner) : null,
-    members: group.members.map(item => ({ id: item._id.toString(), name: item.name, points: item.points ?? 0, joinedAt: item.createdAt?.toISOString?.() ?? new Date(0).toISOString(), sponsorMemberId: item.sponsorMemberId?.toString() ?? null, sponsorMemberNames: item.sponsorMemberNames ?? [], isSystemMember: item.isSystemMember ?? false })),
+    members: group.members.map(item => ({ id: item._id.toString(), name: item.name, points: item.isSystemMember ? undefined : item.points ?? 0, pointsReachedAt: item.pointsReachedAt?.toISOString?.() ?? null, joinedAt: item.createdAt?.toISOString?.() ?? new Date(0).toISOString(), sponsorMemberId: item.sponsorMemberId?.toString() ?? null, sponsorMemberNames: item.sponsorMemberNames ?? [], isSystemMember: item.isSystemMember ?? false })),
   })
 })
 
@@ -607,7 +611,7 @@ app.get('/api/member/session', async (req, res) => {
           const publishedWinner = [...group.winners].filter(winner => winner.monthNumber === currentGroupMonthNumber(group)).sort((a,b)=>b.publishedAt.getTime()-a.publishedAt.getTime())[0]
           return publishedWinner ? winnerDto(group, publishedWinner) : null
         })(),
-        members: group.members.map(item => ({ id: item._id.toString(), name: item.name, points: item.points ?? 0, joinedAt: item.createdAt?.toISOString?.() ?? new Date(0).toISOString(), sponsorMemberId: item.sponsorMemberId?.toString() ?? null, sponsorMemberNames: item.sponsorMemberNames ?? [], isSystemMember: item.isSystemMember ?? false })),
+        members: group.members.map(item => ({ id: item._id.toString(), name: item.name, points: item.isSystemMember ? undefined : item.points ?? 0, pointsReachedAt: item.pointsReachedAt?.toISOString?.() ?? null, joinedAt: item.createdAt?.toISOString?.() ?? new Date(0).toISOString(), sponsorMemberId: item.sponsorMemberId?.toString() ?? null, sponsorMemberNames: item.sponsorMemberNames ?? [], isSystemMember: item.isSystemMember ?? false })),
       },
     })
   } catch {
